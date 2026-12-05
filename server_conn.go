@@ -2,6 +2,7 @@ package sshd
 
 import (
 	"context"
+	"io"
 	"net"
 
 	"golang.org/x/crypto/ssh"
@@ -40,6 +41,9 @@ type ServerConn struct {
 	// ProxyListen specifies the optional proxyListen function for
 	// establishing the transport connection.
 	ProxyListen func(context.Context, string, string) (net.Listener, error)
+	// OpenTun opens the tunnel device a "tun@openssh.com" channel forwards
+	// to, see Server.OpenTun.
+	OpenTun func(ctx context.Context, mode, unit uint32) (io.ReadWriteCloser, error)
 	// Default environment
 	Environ []string
 	// Default workdir

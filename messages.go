@@ -82,3 +82,19 @@ type StreamLocalChannelOpenDirectMsg struct {
 type SubsystemRequestMsg struct {
 	Subsystem string
 }
+
+// TunChannelOpenMsg is the payload of a "tun@openssh.com" channel open,
+// see section 2.3 of the OpenSSH PROTOCOL file.
+type TunChannelOpenMsg struct {
+	Mode uint32
+	Unit uint32
+}
+
+const (
+	// TunModePointToPoint forwards layer 3 packets.
+	TunModePointToPoint uint32 = 1
+	// TunModeEthernet forwards layer 2 frames.
+	TunModeEthernet uint32 = 2
+	// TunUnitAny lets the peer choose the unit of its tunnel device.
+	TunUnitAny uint32 = 0x7fffffff
+)

@@ -4,7 +4,7 @@ import (
 	"github.com/wzshiming/sshd"
 )
 
-var name = sshd.TunChannelType
+var name = ChannelType
 
 func init() {
 	tun := Tun{}

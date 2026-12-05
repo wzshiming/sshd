@@ -1,5 +1,8 @@
-// Package tun serves "tun@openssh.com" channels, the tunnel forwarding of
-// "ssh -w", with the device ServerConn.ProxyDial opens for sshd.TunNetwork.
+// Package tun implements "tun@openssh.com" channels, the tunnel forwarding
+// of "ssh -w".
+//
+// Importing it makes a server serve them with the device its ProxyDial opens
+// for Network; a client wraps the channel it opens with NewConn.
 package tun
 
 import (
@@ -32,7 +35,7 @@ func (s *Tun) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn *ss
 
 	// Without a ProxyDial there is nothing to open a device with: the
 	// dialer of the net package knows no tunnels.
-	unit := sshd.FormatTunAddress(msg.Unit)
+	unit := FormatAddress(msg.Unit)
 	if serverConn.ProxyDial == nil || serverConn.Permissions != nil && !serverConn.Permissions.Allow(name, unit) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("prohibited:", name, unit)
@@ -41,7 +44,7 @@ func (s *Tun) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn *ss
 		return
 	}
 
-	dev, err := serverConn.ProxyDial(ctx, sshd.TunNetwork, unit)
+	dev, err := serverConn.ProxyDial(ctx, Network, unit)
 	if err != nil {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("unable to dial tunnel device:", err)
@@ -60,7 +63,7 @@ func (s *Tun) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn *ss
 	}
 	defer ch.Close()
 
-	conn, err := sshd.NewTunConn(ch, msg.Mode, unit)
+	conn, err := NewConn(ch, msg.Mode, unit)
 	if err != nil {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("unable to setup tunnel:", err)
@@ -69,8 +72,8 @@ func (s *Tun) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn *ss
 	}
 
 	// Not from BytesPool: a buffer must hold a whole packet.
-	buf1 := make([]byte, sshd.TunMaxPacket)
-	buf2 := make([]byte, sshd.TunMaxPacket)
+	buf1 := make([]byte, MaxPacket)
+	buf2 := make([]byte, MaxPacket)
 
 	go sshd.DiscardRequests(serverConn.Logger, reqs)
 	err = sshd.Tunnel(ctx, conn, dev, buf1, buf2)

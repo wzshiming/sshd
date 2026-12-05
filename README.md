@@ -32,18 +32,18 @@ The server opens no TUN device itself. Import the handler, and `ProxyDial` is as
 ```go
 import (
 	"github.com/wzshiming/sshd"
-	_ "github.com/wzshiming/sshd/tun"
+	"github.com/wzshiming/sshd/tun"
 )
 
 srv := sshd.NewServer()
 srv.ProxyDial = func(ctx context.Context, network, address string) (net.Conn, error) {
-	if network == sshd.TunNetwork {
-		// address is "5" for tun5, or sshd.TunAddressAny.
+	if network == tun.Network {
+		// address is "5" for tun5, or tun.AddressAny.
 		dev, err := openMyDevice(address)
 		if err != nil {
 			return nil, err
 		}
-		return sshd.TunDeviceConn(dev, address), nil
+		return tun.DeviceConn(dev, address), nil
 	}
 	var dialer net.Dialer
 	return dialer.DialContext(ctx, network, address)

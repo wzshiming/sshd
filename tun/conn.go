@@ -1,4 +1,4 @@
-package sshd
+package tun
 
 import (
 	"encoding/binary"
@@ -10,106 +10,107 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wzshiming/sshd"
 	"golang.org/x/crypto/ssh"
 )
 
-// TunChannelType is the name of the OpenSSH tunnel channel.
-const TunChannelType = "tun@openssh.com"
+// ChannelType is the name of the OpenSSH tunnel channel.
+const ChannelType = "tun@openssh.com"
 
-// TunNetwork is the network a tunnel is dialed as: a client dials it to open
+// Network is the network a tunnel is dialed as: a client dials it to open
 // the channel, and the ProxyDial of a server is called with it to open the
 // device the channel forwards to. The address is the unit of the device, "5"
-// for tun5, or TunAddressAny.
-const TunNetwork = "tun"
+// for tun5, or AddressAny.
+const Network = "tun"
 
-// TunAddressAny is the address that leaves the unit of the device to the
+// AddressAny is the address that leaves the unit of the device to the
 // host that opens it.
-const TunAddressAny = "any"
+const AddressAny = "any"
 
-// TunMaxPacket is the largest packet a tunnel channel carries: one channel
+// MaxPacket is the largest packet a tunnel channel carries: one channel
 // data message of 32KiB holds the address family and the packet.
-const TunMaxPacket = 32*1024 - tunHeaderLen
+const MaxPacket = 32*1024 - headerLen
 
 const (
-	tunHeaderLen = 4
+	headerLen = 4
 	// Address families as OpenSSH numbers them on the wire.
-	tunAFInet  = 2
-	tunAFInet6 = 24
+	afInet  = 2
+	afInet6 = 24
 )
 
-// ErrTunModeUnsupported reports a tunnel mode other than TunModePointToPoint.
+// ErrModeUnsupported reports a tunnel mode other than sshd.TunModePointToPoint.
 //
 // An ssh.Channel returns the data of consecutive messages as one stream, so
 // the boundaries between packets are lost. An IP packet carries its length
 // and can be cut out of the stream again; an Ethernet frame cannot.
-var ErrTunModeUnsupported = errors.New("sshd: tunnel mode not supported")
+var ErrModeUnsupported = errors.New("tun: tunnel mode not supported")
 
-// ParseTunAddress returns the unit a tunnel address names.
-func ParseTunAddress(address string) (unit uint32, err error) {
-	if address == TunAddressAny {
-		return TunUnitAny, nil
+// ParseAddress returns the unit a tunnel address names.
+func ParseAddress(address string) (unit uint32, err error) {
+	if address == AddressAny {
+		return sshd.TunUnitAny, nil
 	}
 	n, err := strconv.ParseUint(address, 10, 32)
-	if err != nil || n >= uint64(TunUnitAny) {
+	if err != nil || n >= uint64(sshd.TunUnitAny) {
 		return 0, &net.AddrError{Err: "invalid tunnel unit", Addr: address}
 	}
 	return uint32(n), nil
 }
 
-// FormatTunAddress returns the tunnel address of a unit.
-func FormatTunAddress(unit uint32) string {
-	if unit == TunUnitAny {
-		return TunAddressAny
+// FormatAddress returns the tunnel address of a unit.
+func FormatAddress(unit uint32) string {
+	if unit == sshd.TunUnitAny {
+		return AddressAny
 	}
 	return strconv.FormatUint(uint64(unit), 10)
 }
 
-// TunDeviceConn returns a tunnel device as the connection a ProxyDial
-// returns for TunNetwork and address. Each Read of dev must return one IP
+// DeviceConn returns a tunnel device as the connection a ProxyDial
+// returns for Network and address. Each Read of dev must return one IP
 // packet and each Write take one, without a packet information header, as a
 // Linux TUN opened with IFF_NO_PI does. Both addresses of the connection are
 // the tunnel's and deadlines are not supported.
-func TunDeviceConn(dev io.ReadWriteCloser, address string) net.Conn {
-	return &tunDeviceConn{ReadWriteCloser: dev, addr: tunAddr(address)}
+func DeviceConn(dev io.ReadWriteCloser, address string) net.Conn {
+	return &deviceConn{ReadWriteCloser: dev, addr: addr(address)}
 }
 
-type tunDeviceConn struct {
+type deviceConn struct {
 	io.ReadWriteCloser
 	addr net.Addr
 }
 
-var errTunDeadline = errors.New("sshd: tunnel: deadline not supported")
+var errDeadline = errors.New("tun: tunnel: deadline not supported")
 
-func (c *tunDeviceConn) LocalAddr() net.Addr              { return c.addr }
-func (c *tunDeviceConn) RemoteAddr() net.Addr             { return c.addr }
-func (c *tunDeviceConn) SetDeadline(time.Time) error      { return errTunDeadline }
-func (c *tunDeviceConn) SetReadDeadline(time.Time) error  { return errTunDeadline }
-func (c *tunDeviceConn) SetWriteDeadline(time.Time) error { return errTunDeadline }
+func (c *deviceConn) LocalAddr() net.Addr              { return c.addr }
+func (c *deviceConn) RemoteAddr() net.Addr             { return c.addr }
+func (c *deviceConn) SetDeadline(time.Time) error      { return errDeadline }
+func (c *deviceConn) SetReadDeadline(time.Time) error  { return errDeadline }
+func (c *deviceConn) SetWriteDeadline(time.Time) error { return errDeadline }
 
-type tunAddr string
+type addr string
 
-func (a tunAddr) Network() string { return TunNetwork }
-func (a tunAddr) String() string  { return string(a) }
+func (a addr) Network() string { return Network }
+func (a addr) String() string  { return string(a) }
 
-// NewTunConn wraps a "tun@openssh.com" channel, opened for the unit address
+// NewConn wraps a "tun@openssh.com" channel, opened for the unit address
 // names, into a connection that reads and writes one IP packet per call,
 // without the address family the channel puts in front of each of them.
 //
 // A packet passed to Write must be a whole IPv4 or IPv6 packet of at most
-// TunMaxPacket bytes. Read returns io.ErrShortBuffer, and drops the packet,
-// when the buffer is smaller than the packet; a buffer of TunMaxPacket bytes
+// MaxPacket bytes. Read returns io.ErrShortBuffer, and drops the packet,
+// when the buffer is smaller than the packet; a buffer of MaxPacket bytes
 // holds any packet a peer using this package sends. Deadlines are not
 // supported.
 //
 // Read and Write may be called concurrently with each other.
-func NewTunConn(ch ssh.Channel, mode uint32, address string) (net.Conn, error) {
-	if mode != TunModePointToPoint {
-		return nil, ErrTunModeUnsupported
+func NewConn(ch ssh.Channel, mode uint32, address string) (net.Conn, error) {
+	if mode != sshd.TunModePointToPoint {
+		return nil, ErrModeUnsupported
 	}
-	return TunDeviceConn(&tunConn{ch: ch}, address), nil
+	return DeviceConn(&chanConn{ch: ch}, address), nil
 }
 
-type tunConn struct {
+type chanConn struct {
 	ch ssh.Channel
 
 	rmu  sync.Mutex
@@ -124,21 +125,21 @@ type tunConn struct {
 func ipPacketLen(b []byte) (n int, af uint32, err error) {
 	switch b[0] >> 4 {
 	case 4:
-		n, af = int(binary.BigEndian.Uint16(b[2:4])), tunAFInet
+		n, af = int(binary.BigEndian.Uint16(b[2:4])), afInet
 		if n < 20 {
-			return 0, 0, fmt.Errorf("sshd: IPv4 packet declares %d bytes", n)
+			return 0, 0, fmt.Errorf("tun: IPv4 packet declares %d bytes", n)
 		}
 	case 6:
-		// A jumbogram, which declares no length here, exceeds TunMaxPacket
+		// A jumbogram, which declares no length here, exceeds MaxPacket
 		// anyway and fails the comparison with the length written.
-		n, af = int(binary.BigEndian.Uint16(b[4:6]))+40, tunAFInet6
+		n, af = int(binary.BigEndian.Uint16(b[4:6]))+40, afInet6
 	default:
-		return 0, 0, fmt.Errorf("sshd: not an IP packet, version %d", b[0]>>4)
+		return 0, 0, fmt.Errorf("tun: not an IP packet, version %d", b[0]>>4)
 	}
 	return n, af, nil
 }
 
-func (c *tunConn) Read(p []byte) (int, error) {
+func (c *chanConn) Read(p []byte) (int, error) {
 	c.rmu.Lock()
 	defer c.rmu.Unlock()
 	if c.rerr != nil {
@@ -152,16 +153,16 @@ func (c *tunConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *tunConn) read(p []byte) (int, error) {
+func (c *chanConn) read(p []byte) (int, error) {
 	// The address family and the bytes of the packet that hold its length.
-	var head [tunHeaderLen + 6]byte
+	var head [headerLen + 6]byte
 	if _, err := io.ReadFull(c.ch, head[:]); err != nil {
 		if err == io.ErrUnexpectedEOF {
 			err = io.EOF
 		}
 		return 0, err
 	}
-	start := head[tunHeaderLen:]
+	start := head[headerLen:]
 	n, _, err := ipPacketLen(start)
 	if err != nil {
 		return 0, err
@@ -182,12 +183,12 @@ func (c *tunConn) read(p []byte) (int, error) {
 	return n, nil
 }
 
-func (c *tunConn) Write(p []byte) (int, error) {
+func (c *chanConn) Write(p []byte) (int, error) {
 	if len(p) < 20 {
-		return 0, fmt.Errorf("sshd: packet of %d bytes is too short", len(p))
+		return 0, fmt.Errorf("tun: packet of %d bytes is too short", len(p))
 	}
-	if len(p) > TunMaxPacket {
-		return 0, fmt.Errorf("sshd: packet of %d bytes exceeds %d", len(p), TunMaxPacket)
+	if len(p) > MaxPacket {
+		return 0, fmt.Errorf("tun: packet of %d bytes exceeds %d", len(p), MaxPacket)
 	}
 	n, af, err := ipPacketLen(p)
 	if err != nil {
@@ -196,7 +197,7 @@ func (c *tunConn) Write(p []byte) (int, error) {
 	if n != len(p) {
 		// The reader cuts the stream by this length, so a packet that
 		// disagrees with it would corrupt every packet that follows.
-		return 0, fmt.Errorf("sshd: packet of %d bytes declares %d", len(p), n)
+		return 0, fmt.Errorf("tun: packet of %d bytes declares %d", len(p), n)
 	}
 
 	c.wmu.Lock()
@@ -212,6 +213,6 @@ func (c *tunConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (c *tunConn) Close() error {
+func (c *chanConn) Close() error {
 	return c.ch.Close()
 }

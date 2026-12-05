@@ -27,8 +27,8 @@ type Server struct {
 	// establishing the transport connection.
 	//
 	// With the tun package imported it also opens the tunnel devices of
-	// "tun@openssh.com" channels: it is called with the network TunNetwork
-	// and the unit the client asks for as the address, see TunDeviceConn.
+	// "tun@openssh.com" channels: it is called with the network "tun" and
+	// the unit the client asks for as the address, see tun.DeviceConn.
 	// Without a ProxyDial those channels are rejected.
 	ProxyDial func(context.Context, string, string) (net.Conn, error)
 	// ProxyListen specifies the optional proxyListen function for

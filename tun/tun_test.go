@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/sshd"
-	_ "github.com/wzshiming/sshd/tun"
+	"github.com/wzshiming/sshd/tun"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -85,7 +85,7 @@ func dial(t *testing.T, srv *sshd.Server) *ssh.Client {
 }
 
 func open(cli *ssh.Client, mode, unit uint32) (ssh.Channel, error) {
-	ch, reqs, err := cli.OpenChannel(sshd.TunChannelType, ssh.Marshal(&sshd.TunChannelOpenMsg{Mode: mode, Unit: unit}))
+	ch, reqs, err := cli.OpenChannel(tun.ChannelType, ssh.Marshal(&sshd.TunChannelOpenMsg{Mode: mode, Unit: unit}))
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func TestTun(t *testing.T) {
 	srv := sshd.NewServer()
 	srv.ProxyDial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		opened <- request{network, address}
-		return sshd.TunDeviceConn(dev, address), nil
+		return tun.DeviceConn(dev, address), nil
 	}
 	ch, err := open(dial(t, srv), sshd.TunModePointToPoint, 7)
 	if err != nil {
@@ -278,7 +278,7 @@ func TestTunPermissionArg(t *testing.T) {
 	asked := make(chan string, 1)
 	srv := sshd.NewServer()
 	srv.ProxyDial = func(ctx context.Context, network, address string) (net.Conn, error) {
-		return sshd.TunDeviceConn(newMemDevice(), address), nil
+		return tun.DeviceConn(newMemDevice(), address), nil
 	}
 	srv.UserPermissions = func(string) sshd.Permissions {
 		return permissions(func(req, args string) bool {

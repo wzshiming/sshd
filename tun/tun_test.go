@@ -130,19 +130,19 @@ func receive(t *testing.T, dev *memDevice) []byte {
 
 func TestTun(t *testing.T) {
 	dev := newMemDevice()
-	type request struct{ mode, unit uint32 }
+	type request struct{ network, address string }
 	opened := make(chan request, 1)
 	srv := sshd.NewServer()
-	srv.OpenTun = func(ctx context.Context, mode, unit uint32) (io.ReadWriteCloser, error) {
-		opened <- request{mode, unit}
-		return dev, nil
+	srv.ProxyDial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		opened <- request{network, address}
+		return sshd.TunDeviceConn(dev, address), nil
 	}
 	ch, err := open(dial(t, srv), sshd.TunModePointToPoint, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := <-opened; got != (request{sshd.TunModePointToPoint, 7}) {
-		t.Fatalf("OpenTun got %+v, want point-to-point unit 7", got)
+	if got := <-opened; got != (request{"tun", "7"}) {
+		t.Fatalf("ProxyDial got %+v, want the network tun and the address 7", got)
 	}
 
 	for _, c := range []struct {
@@ -218,7 +218,7 @@ func TestTunRejected(t *testing.T) {
 		opens  bool
 	}{
 		{
-			name:   "no OpenTun",
+			name:   "no ProxyDial",
 			setup:  func(*sshd.Server) {},
 			mode:   sshd.TunModePointToPoint,
 			reason: ssh.Prohibited,
@@ -228,7 +228,7 @@ func TestTunRejected(t *testing.T) {
 			setup: func(s *sshd.Server) {
 				s.UserPermissions = func(string) sshd.Permissions {
 					return permissions(func(req, args string) bool {
-						return !(req == "tun@openssh.com" && args == "point-to-point:any")
+						return !(req == "tun@openssh.com" && args == "any")
 					})
 				}
 			},
@@ -236,7 +236,7 @@ func TestTunRejected(t *testing.T) {
 			reason: ssh.Prohibited,
 		},
 		{
-			name:   "OpenTun fails",
+			name:   "ProxyDial fails",
 			setup:  func(*sshd.Server) {},
 			mode:   sshd.TunModePointToPoint,
 			reason: ssh.ConnectionFailed,
@@ -252,8 +252,8 @@ func TestTunRejected(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			srv := sshd.NewServer()
 			called := false
-			if c.name != "no OpenTun" {
-				srv.OpenTun = func(context.Context, uint32, uint32) (io.ReadWriteCloser, error) {
+			if c.name != "no ProxyDial" {
+				srv.ProxyDial = func(context.Context, string, string) (net.Conn, error) {
 					called = true
 					return nil, openErr
 				}
@@ -265,7 +265,7 @@ func TestTunRejected(t *testing.T) {
 				t.Fatalf("err = %v, want an OpenChannelError with reason %v", err, c.reason)
 			}
 			if called != c.opens {
-				t.Errorf("OpenTun called = %v, want %v", called, c.opens)
+				t.Errorf("ProxyDial called = %v, want %v", called, c.opens)
 			}
 			if c.opens && openChErr.Message != openErr.Error() {
 				t.Errorf("message = %q, want %q", openChErr.Message, openErr)
@@ -277,8 +277,8 @@ func TestTunRejected(t *testing.T) {
 func TestTunPermissionArg(t *testing.T) {
 	asked := make(chan string, 1)
 	srv := sshd.NewServer()
-	srv.OpenTun = func(context.Context, uint32, uint32) (io.ReadWriteCloser, error) {
-		return newMemDevice(), nil
+	srv.ProxyDial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		return sshd.TunDeviceConn(newMemDevice(), address), nil
 	}
 	srv.UserPermissions = func(string) sshd.Permissions {
 		return permissions(func(req, args string) bool {
@@ -291,7 +291,7 @@ func TestTunPermissionArg(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ch.Close()
-	if got := <-asked; got != "tun@openssh.com point-to-point:3" {
+	if got := <-asked; got != "tun@openssh.com 3" {
 		t.Fatalf("Permissions asked about %q", got)
 	}
 }

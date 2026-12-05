@@ -5,13 +5,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"strconv"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
 
 // TunChannelType is the name of the OpenSSH tunnel channel.
 const TunChannelType = "tun@openssh.com"
+
+// TunNetwork is the network a tunnel is dialed as: a client dials it to open
+// the channel, and the ProxyDial of a server is called with it to open the
+// device the channel forwards to. The address is the unit of the device, "5"
+// for tun5, or TunAddressAny.
+const TunNetwork = "tun"
+
+// TunAddressAny is the address that leaves the unit of the device to the
+// host that opens it.
+const TunAddressAny = "any"
 
 // TunMaxPacket is the largest packet a tunnel channel carries: one channel
 // data message of 32KiB holds the address family and the packet.
@@ -31,21 +44,69 @@ const (
 // and can be cut out of the stream again; an Ethernet frame cannot.
 var ErrTunModeUnsupported = errors.New("sshd: tunnel mode not supported")
 
-// NewTunConn wraps a "tun@openssh.com" channel into a connection that reads
-// and writes one IP packet per call, without the address family the channel
-// puts in front of each of them.
+// ParseTunAddress returns the unit a tunnel address names.
+func ParseTunAddress(address string) (unit uint32, err error) {
+	if address == TunAddressAny {
+		return TunUnitAny, nil
+	}
+	n, err := strconv.ParseUint(address, 10, 32)
+	if err != nil || n >= uint64(TunUnitAny) {
+		return 0, &net.AddrError{Err: "invalid tunnel unit", Addr: address}
+	}
+	return uint32(n), nil
+}
+
+// FormatTunAddress returns the tunnel address of a unit.
+func FormatTunAddress(unit uint32) string {
+	if unit == TunUnitAny {
+		return TunAddressAny
+	}
+	return strconv.FormatUint(uint64(unit), 10)
+}
+
+// TunDeviceConn returns a tunnel device as the connection a ProxyDial
+// returns for TunNetwork and address. Each Read of dev must return one IP
+// packet and each Write take one, without a packet information header, as a
+// Linux TUN opened with IFF_NO_PI does. Both addresses of the connection are
+// the tunnel's and deadlines are not supported.
+func TunDeviceConn(dev io.ReadWriteCloser, address string) net.Conn {
+	return &tunDeviceConn{ReadWriteCloser: dev, addr: tunAddr(address)}
+}
+
+type tunDeviceConn struct {
+	io.ReadWriteCloser
+	addr net.Addr
+}
+
+var errTunDeadline = errors.New("sshd: tunnel: deadline not supported")
+
+func (c *tunDeviceConn) LocalAddr() net.Addr              { return c.addr }
+func (c *tunDeviceConn) RemoteAddr() net.Addr             { return c.addr }
+func (c *tunDeviceConn) SetDeadline(time.Time) error      { return errTunDeadline }
+func (c *tunDeviceConn) SetReadDeadline(time.Time) error  { return errTunDeadline }
+func (c *tunDeviceConn) SetWriteDeadline(time.Time) error { return errTunDeadline }
+
+type tunAddr string
+
+func (a tunAddr) Network() string { return TunNetwork }
+func (a tunAddr) String() string  { return string(a) }
+
+// NewTunConn wraps a "tun@openssh.com" channel, opened for the unit address
+// names, into a connection that reads and writes one IP packet per call,
+// without the address family the channel puts in front of each of them.
 //
 // A packet passed to Write must be a whole IPv4 or IPv6 packet of at most
 // TunMaxPacket bytes. Read returns io.ErrShortBuffer, and drops the packet,
 // when the buffer is smaller than the packet; a buffer of TunMaxPacket bytes
-// holds any packet a peer using this package sends.
+// holds any packet a peer using this package sends. Deadlines are not
+// supported.
 //
 // Read and Write may be called concurrently with each other.
-func NewTunConn(ch ssh.Channel, mode uint32) (io.ReadWriteCloser, error) {
+func NewTunConn(ch ssh.Channel, mode uint32, address string) (net.Conn, error) {
 	if mode != TunModePointToPoint {
 		return nil, ErrTunModeUnsupported
 	}
-	return &tunConn{ch: ch}, nil
+	return TunDeviceConn(&tunConn{ch: ch}, address), nil
 }
 
 type tunConn struct {

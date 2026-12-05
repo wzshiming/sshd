@@ -5,7 +5,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -48,19 +50,25 @@ func wire(af uint32, p []byte) []byte {
 }
 
 func TestNewTunConnMode(t *testing.T) {
-	if _, err := NewTunConn(&fakeChannel{}, TunModeEthernet); !errors.Is(err, ErrTunModeUnsupported) {
+	if _, err := NewTunConn(&fakeChannel{}, TunModeEthernet, TunAddressAny); !errors.Is(err, ErrTunModeUnsupported) {
 		t.Fatalf("ethernet: err = %v, want ErrTunModeUnsupported", err)
 	}
-	if _, err := NewTunConn(&fakeChannel{}, 0); !errors.Is(err, ErrTunModeUnsupported) {
+	if _, err := NewTunConn(&fakeChannel{}, 0, TunAddressAny); !errors.Is(err, ErrTunModeUnsupported) {
 		t.Fatalf("mode 0: err = %v, want ErrTunModeUnsupported", err)
 	}
 }
 
 func TestTunConnWrite(t *testing.T) {
 	ch := &fakeChannel{}
-	conn, err := NewTunConn(ch, TunModePointToPoint)
+	conn, err := NewTunConn(ch, TunModePointToPoint, "5")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := conn.RemoteAddr(); got.Network() != "tun" || got.String() != "5" || conn.LocalAddr() != got {
+		t.Errorf("addresses = %v and %v, want tun 5 for both", conn.LocalAddr(), got)
+	}
+	if conn.SetDeadline(time.Now()) == nil || conn.SetReadDeadline(time.Now()) == nil || conn.SetWriteDeadline(time.Now()) == nil {
+		t.Error("a deadline was accepted")
 	}
 	v4, v6 := ipv4Packet(100), ipv6Packet(TunMaxPacket)
 	for _, p := range [][]byte{v4, v6} {
@@ -111,7 +119,7 @@ func TestTunConnReadCutsStream(t *testing.T) {
 		}
 		stream.Write(wire(af, p))
 	}
-	conn, _ := NewTunConn(&fakeChannel{in: &stream}, TunModePointToPoint)
+	conn, _ := NewTunConn(&fakeChannel{in: &stream}, TunModePointToPoint, TunAddressAny)
 	buf := make([]byte, TunMaxPacket)
 	for i, want := range packets {
 		n, err := conn.Read(buf)
@@ -131,7 +139,7 @@ func TestTunConnReadShortBuffer(t *testing.T) {
 	var stream bytes.Buffer
 	stream.Write(wire(2, ipv4Packet(200)))
 	stream.Write(wire(2, ipv4Packet(60)))
-	conn, _ := NewTunConn(&fakeChannel{in: &stream}, TunModePointToPoint)
+	conn, _ := NewTunConn(&fakeChannel{in: &stream}, TunModePointToPoint, TunAddressAny)
 	buf := make([]byte, 100)
 	if _, err := conn.Read(buf); err != io.ErrShortBuffer {
 		t.Fatalf("err = %v, want io.ErrShortBuffer", err)
@@ -148,7 +156,7 @@ func TestTunConnReadMalformed(t *testing.T) {
 	var stream bytes.Buffer
 	stream.Write(wire(2, bad))
 	stream.Write(wire(2, ipv4Packet(60)))
-	conn, _ := NewTunConn(&fakeChannel{in: &stream}, TunModePointToPoint)
+	conn, _ := NewTunConn(&fakeChannel{in: &stream}, TunModePointToPoint, TunAddressAny)
 	buf := make([]byte, 100)
 	_, err := conn.Read(buf)
 	if err == nil {
@@ -159,8 +167,26 @@ func TestTunConnReadMalformed(t *testing.T) {
 	}
 
 	truncated := bytes.NewBuffer(wire(2, ipv4Packet(60))[:30])
-	conn, _ = NewTunConn(&fakeChannel{in: truncated}, TunModePointToPoint)
+	conn, _ = NewTunConn(&fakeChannel{in: truncated}, TunModePointToPoint, TunAddressAny)
 	if _, err := conn.Read(buf); err != io.ErrUnexpectedEOF {
 		t.Fatalf("truncated packet: err = %v, want io.ErrUnexpectedEOF", err)
+	}
+}
+
+func TestTunAddress(t *testing.T) {
+	for address, unit := range map[string]uint32{"any": TunUnitAny, "0": 0, "5": 5, "2147483646": 0x7ffffffe} {
+		got, err := ParseTunAddress(address)
+		if err != nil || got != unit {
+			t.Errorf("ParseTunAddress(%q) = %d, %v, want %d", address, got, err, unit)
+		}
+		if back := FormatTunAddress(unit); back != address {
+			t.Errorf("FormatTunAddress(%d) = %q, want %q", unit, back, address)
+		}
+	}
+	for _, address := range []string{"", "tun0", "-1", "2147483647", "4294967296"} {
+		var addrErr *net.AddrError
+		if _, err := ParseTunAddress(address); !errors.As(err, &addrErr) {
+			t.Errorf("ParseTunAddress(%q) = %v, want a net.AddrError", address, err)
+		}
 	}
 }

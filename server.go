@@ -25,17 +25,15 @@ type Server struct {
 	Logger Logger
 	// ProxyDial specifies the optional proxyDial function for
 	// establishing the transport connection.
+	//
+	// With the tun package imported it also opens the tunnel devices of
+	// "tun@openssh.com" channels: it is called with the network TunNetwork
+	// and the unit the client asks for as the address, see TunDeviceConn.
+	// Without a ProxyDial those channels are rejected.
 	ProxyDial func(context.Context, string, string) (net.Conn, error)
 	// ProxyListen specifies the optional proxyListen function for
 	// establishing the transport connection.
 	ProxyListen func(context.Context, string, string) (net.Listener, error)
-	// OpenTun opens the tunnel device a "tun@openssh.com" channel forwards
-	// to; the tun package must be imported for the channel to be served.
-	// mode is TunModePointToPoint and unit the device the client asks for,
-	// TunUnitAny for any. Each Read of the device returns one IP packet and
-	// each Write takes one; the device is closed as the channel ends.
-	// If nil, the channel is rejected.
-	OpenTun func(ctx context.Context, mode, unit uint32) (io.ReadWriteCloser, error)
 	// UserPermissions are based on the user getting all their permissions
 	// If nil, then allow all
 	UserPermissions func(user string) Permissions
@@ -119,7 +117,6 @@ func (s *Server) ServeConn(conn net.Conn) {
 	}
 	c.ProxyDial = s.ProxyDial
 	c.ProxyListen = s.ProxyListen
-	c.OpenTun = s.OpenTun
 	c.Logger = s.Logger
 	c.BytesPool = s.BytesPool
 	// Copy so per-connection env changes don't leak to other connections.

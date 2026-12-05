@@ -1,10 +1,9 @@
 // Package tun serves "tun@openssh.com" channels, the tunnel forwarding of
-// "ssh -w", with the device ServerConn.OpenTun opens.
+// "ssh -w", with the device ServerConn.ProxyDial opens for sshd.TunNetwork.
 package tun
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/wzshiming/sshd"
 	"golang.org/x/crypto/ssh"
@@ -31,19 +30,21 @@ func (s *Tun) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn *ss
 		return
 	}
 
-	arg := permissionArg(msg)
-	if serverConn.OpenTun == nil || serverConn.Permissions != nil && !serverConn.Permissions.Allow(name, arg) {
+	// Without a ProxyDial there is nothing to open a device with: the
+	// dialer of the net package knows no tunnels.
+	unit := sshd.FormatTunAddress(msg.Unit)
+	if serverConn.ProxyDial == nil || serverConn.Permissions != nil && !serverConn.Permissions.Allow(name, unit) {
 		if serverConn.Logger != nil {
-			serverConn.Logger.Println("prohibited:", name, arg)
+			serverConn.Logger.Println("prohibited:", name, unit)
 		}
 		newChan.Reject(ssh.Prohibited, "Error administratively prohibited")
 		return
 	}
 
-	dev, err := serverConn.OpenTun(ctx, msg.Mode, msg.Unit)
+	dev, err := serverConn.ProxyDial(ctx, sshd.TunNetwork, unit)
 	if err != nil {
 		if serverConn.Logger != nil {
-			serverConn.Logger.Println("unable to open tunnel device:", err)
+			serverConn.Logger.Println("unable to dial tunnel device:", err)
 		}
 		newChan.Reject(ssh.ConnectionFailed, err.Error())
 		return
@@ -59,7 +60,7 @@ func (s *Tun) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn *ss
 	}
 	defer ch.Close()
 
-	conn, err := sshd.NewTunConn(ch, msg.Mode)
+	conn, err := sshd.NewTunConn(ch, msg.Mode, unit)
 	if err != nil {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("unable to setup tunnel:", err)
@@ -79,13 +80,4 @@ func (s *Tun) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn *ss
 		}
 		return
 	}
-}
-
-// permissionArg is what Permissions.Allow is asked about: the mode and the
-// unit, "point-to-point:0" or "point-to-point:any".
-func permissionArg(msg sshd.TunChannelOpenMsg) string {
-	if msg.Unit == sshd.TunUnitAny {
-		return "point-to-point:any"
-	}
-	return fmt.Sprintf("point-to-point:%d", msg.Unit)
 }

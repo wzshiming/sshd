@@ -23,6 +23,7 @@ This project is to add protocol support for the [sshproxy](https://github.com/wz
   - [x] exec
   - [ ] shell
   - [ ] subsystem
+- [ ] Support for the Tunnel command (`tun@openssh.com`, as `ssh -w`): only the communication is defined, point-to-point and Ethernet, there is no implementation of the tunnel device
 
 ## License
 

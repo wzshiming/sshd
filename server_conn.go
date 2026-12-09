@@ -5,6 +5,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/wzshiming/sshd/internal/tunnel"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -160,13 +161,9 @@ func (s *ServerConn) handleChannels(ctx context.Context) {
 
 // DiscardRequests consumes and rejects all requests from the
 // passed-in channel.
+//
+// Deprecated: DiscardRequests serves the handlers of this module, which no
+// longer use it, and will be removed.
 func DiscardRequests(logger Logger, in <-chan *ssh.Request) {
-	for req := range in {
-		if logger != nil {
-			logger.Println("Ignore Requests", req.Type)
-		}
-		if req.WantReply {
-			req.Reply(false, nil)
-		}
-	}
+	tunnel.DiscardRequests(logger, in)
 }

@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+
+	"github.com/wzshiming/sshd/internal/tunnel"
 )
 
 // BytesPool is an interface for getting and returning temporary
@@ -68,39 +70,9 @@ func errno(v error) uintptr {
 //
 // Both are closed when Tunnel returns, which is also when either fails and
 // when ctx is done.
+//
+// Deprecated: Tunnel serves the handlers of this module, which no longer use
+// it, and will be removed.
 func Tunnel(ctx context.Context, c1, c2 io.ReadWriteCloser, buf1, buf2 []byte) error {
-	type end struct {
-		err error
-		// half is set if the other direction goes on.
-		half bool
-	}
-	ends := make(chan end, 2)
-	forward := func(dst, src io.ReadWriteCloser, buf []byte) {
-		_, err := io.CopyBuffer(dst, src, buf)
-		half := false
-		if err == nil {
-			if dst, ok := dst.(interface{ CloseWrite() error }); ok {
-				half = dst.CloseWrite() == nil
-			}
-		}
-		ends <- end{err, half}
-	}
-	go forward(c1, c2, buf1)
-	go forward(c2, c1, buf2)
-	defer func() {
-		_ = c1.Close()
-		_ = c2.Close()
-	}()
-
-	for range 2 {
-		select {
-		case end := <-ends:
-			if end.err != nil || !end.half {
-				return end.err
-			}
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	return nil
+	return tunnel.Tunnel(ctx, c1, c2, buf1, buf2)
 }

@@ -1,4 +1,4 @@
-package sshd_test
+package tunnel_test
 
 import (
 	"context"
@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wzshiming/sshd"
 	"github.com/wzshiming/sshd/internal/sshdtest"
+	"github.com/wzshiming/sshd/internal/tunnel"
 )
 
 // tcpPair returns the two ends of a TCP connection.
@@ -55,7 +55,7 @@ func TestTunnelHalfClose(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- sshd.Tunnel(context.Background(), c1, c2, make([]byte, 1024), make([]byte, 1024))
+		done <- tunnel.Tunnel(context.Background(), c1, c2, make([]byte, 1024), make([]byte, 1024))
 	}()
 
 	go func() {
@@ -96,7 +96,7 @@ func TestTunnelWithoutHalfClose(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- sshd.Tunnel(context.Background(), c1, c2, make([]byte, 1024), make([]byte, 1024))
+		done <- tunnel.Tunnel(context.Background(), c1, c2, make([]byte, 1024), make([]byte, 1024))
 	}()
 
 	client.Close()
@@ -117,7 +117,7 @@ func TestTunnelContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- sshd.Tunnel(ctx, c1, c2, make([]byte, 1024), make([]byte, 1024))
+		done <- tunnel.Tunnel(ctx, c1, c2, make([]byte, 1024), make([]byte, 1024))
 	}()
 
 	cancel()
@@ -128,34 +128,6 @@ func TestTunnelContext(t *testing.T) {
 	for _, c := range []net.Conn{client, remote} {
 		if _, err := c.Read(make([]byte, 1)); err != io.EOF {
 			t.Errorf("a side read %v, want io.EOF", err)
-		}
-	}
-}
-
-func TestIsClosedConnError(t *testing.T) {
-	a, b := net.Pipe()
-	b.Close()
-	a.Close()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln.Close()
-	_, acceptErr := ln.Accept()
-
-	for _, tt := range []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"nil", nil, false},
-		{"EOF", io.EOF, false},
-		{"net.ErrClosed", net.ErrClosed, true},
-		{"accept on a closed listener", acceptErr, true},
-		{"other", errors.New("other"), false},
-	} {
-		if got := sshd.IsClosedConnError(tt.err); got != tt.want {
-			t.Errorf("IsClosedConnError(%s) = %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }

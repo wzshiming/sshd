@@ -13,7 +13,7 @@
 // gives a channel as a stream. This package therefore looks into the channel
 // of that package, at fields it does not export: for where one message it
 // received ends and the next begins, and for the room the window of the peer
-// has left. It is written against v0.52.0 of golang.org/x/crypto.
+// has left. It is written against v0.53.0 of golang.org/x/crypto.
 //
 // The layout of those fields is compared with the one expected before they
 // are used. With a version that lays them out otherwise, or a channel that

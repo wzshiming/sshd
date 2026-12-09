@@ -176,3 +176,29 @@ func TestStreamLocalForwardProhibited(t *testing.T) {
 		t.Errorf("permissions were asked %q, want %q", got, want)
 	}
 }
+
+// Forwards of sockets count against MaxForwards as those of ports do.
+func TestStreamLocalForwardMaxForwards(t *testing.T) {
+	srv := sshd.NewServer()
+	srv.MaxForwards = 1
+	cli := sshdtest.Dial(t, srv)
+	dir := t.TempDir()
+	ln, err := cli.ListenUnix(filepath.Join(dir, "first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err := cli.ListenUnix(filepath.Join(dir, "second")); err == nil {
+		other.Close()
+		t.Fatal("a forward beyond MaxForwards was listened on")
+	}
+
+	// A canceled one makes room for another at once.
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ln, err = cli.ListenUnix(filepath.Join(dir, "third"))
+	if err != nil {
+		t.Fatalf("no room after a cancel: %v", err)
+	}
+	ln.Close()
+}

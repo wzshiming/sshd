@@ -280,3 +280,32 @@ func TestShell(t *testing.T) {
 		t.Error("a shell was started, and there is none")
 	}
 }
+
+// Variables AcceptEnv refuses are not set, and the client is told so.
+func TestSessionAcceptEnv(t *testing.T) {
+	srv := newServer(t)
+	accept, err := sshd.AcceptEnvPatterns("SSHD_OK_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.AcceptEnv = accept
+	cli := sshdtest.Dial(t, srv)
+	sess := newSession(t, cli)
+	if err := sess.Setenv("SSHD_OK_A", "a"); err != nil {
+		t.Errorf("an accepted variable was refused: %v", err)
+	}
+	if err := sess.Setenv("SSHD_REFUSED", "b"); err == nil {
+		t.Error("a refused variable was accepted")
+	}
+	var out []byte
+	err = sshdtest.Await(t, "the command", func() (err error) {
+		out, err = sess.Output(`sh -c 'echo $SSHD_OK_A ${SSHD_REFUSED-unset}'`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != "a unset\n" {
+		t.Errorf("the command saw %q, want %q", out, "a unset\n")
+	}
+}

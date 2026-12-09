@@ -21,6 +21,15 @@ const Timeout = 5 * time.Second
 // client in, and returns the address of the listener.
 func Serve(t testing.TB, srv *sshd.Server) string {
 	t.Helper()
+	ln := Listen(t, srv)
+	go srv.Serve(ln)
+	return ln.Addr().String()
+}
+
+// Listen makes srv let every client in, and returns a listener for it to
+// serve.
+func Listen(t testing.TB, srv *sshd.Server) net.Listener {
+	t.Helper()
 	key, err := sshd.RandomHostkey()
 	if err != nil {
 		t.Fatal(err)
@@ -32,11 +41,11 @@ func Serve(t testing.TB, srv *sshd.Server) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	go srv.Serve(ln)
-	return ln.Addr().String()
+	return ln
 }
 
-func clientConfig() *ssh.ClientConfig {
+// ClientConfig is the configuration of the clients of a server under test.
+func ClientConfig() *ssh.ClientConfig {
 	return &ssh.ClientConfig{
 		User:            "u",
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
@@ -47,7 +56,7 @@ func clientConfig() *ssh.ClientConfig {
 // Dial serves srv as Serve does and returns a client of it.
 func Dial(t testing.TB, srv *sshd.Server) *ssh.Client {
 	t.Helper()
-	cli, err := ssh.Dial("tcp", Serve(t, srv), clientConfig())
+	cli, err := ssh.Dial("tcp", Serve(t, srv), ClientConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +73,7 @@ func DialConn(t testing.TB, srv *sshd.Server) (ssh.Conn, <-chan ssh.NewChannel, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, chans, reqs, err := ssh.NewClientConn(nc, addr, clientConfig())
+	conn, chans, reqs, err := ssh.NewClientConn(nc, addr, ClientConfig())
 	if err != nil {
 		nc.Close()
 		t.Fatal(err)

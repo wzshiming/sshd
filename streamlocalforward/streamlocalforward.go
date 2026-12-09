@@ -26,6 +26,8 @@ type cancelKey struct {
 // forward is one socket listened on for a connection.
 type forward struct {
 	listener net.Listener
+	// done releases what the forward counts against the connection.
+	done func()
 	// path is the path the client asked to be listened on, as it asked.
 	path string
 }
@@ -117,8 +119,18 @@ func (s *StreamLocalForward) Forward(ctx context.Context, req *ssh.Request, serv
 
 	s.cancelPath(serverConn, m.SocketPath)
 
+	done, ok := serverConn.AcquireForward()
+	if !ok {
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("forward refused, at MaxForwards or ending:", name, m.SocketPath)
+		}
+		req.Reply(false, nil)
+		return
+	}
+
 	listener, err := s.proxyListen(ctx, serverConn, "unix", m.SocketPath)
 	if err != nil {
+		done()
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("Listen:", err)
 		}
@@ -126,7 +138,7 @@ func (s *StreamLocalForward) Forward(ctx context.Context, req *ssh.Request, serv
 		return
 	}
 
-	f := &forward{listener: listener, path: m.SocketPath}
+	f := &forward{listener: listener, done: done, path: m.SocketPath}
 	s.setCancelPath(serverConn, f)
 	go s.forwardListener(ctx, serverConn, f)
 
@@ -171,6 +183,7 @@ func (s *StreamLocalForward) cancelPath(serverConn *sshd.ServerConn, path string
 	key := cancelKey{serverConn, path}
 	if f, ok := s.cancels[key]; ok {
 		f.listener.Close()
+		f.done()
 		delete(s.cancels, key)
 	}
 }
@@ -184,6 +197,7 @@ func (s *StreamLocalForward) setCancelPath(serverConn *sshd.ServerConn, f *forwa
 	key := cancelKey{serverConn, f.path}
 	if old, ok := s.cancels[key]; ok {
 		old.listener.Close()
+		old.done()
 	}
 	s.cancels[key] = f
 }
@@ -192,6 +206,7 @@ func (s *StreamLocalForward) setCancelPath(serverConn *sshd.ServerConn, f *forwa
 // taken its path since.
 func (s *StreamLocalForward) release(serverConn *sshd.ServerConn, f *forward) {
 	f.listener.Close()
+	f.done()
 	s.mut.Lock()
 	defer s.mut.Unlock()
 	key := cancelKey{serverConn, f.path}

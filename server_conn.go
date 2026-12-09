@@ -3,6 +3,7 @@ package sshd
 import (
 	"context"
 	"net"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -47,6 +48,28 @@ type ServerConn struct {
 	// Permissions specify the permissions that the user has
 	// If nil, then allow all
 	Permissions Permissions
+	// AcceptEnv reports whether a session may set the environment
+	// variable of a name, see Server.AcceptEnv. If nil, then allow all.
+	AcceptEnv func(name string) bool
+	// GatewayPorts says which addresses a remote forwarding may listen on.
+	GatewayPorts GatewayPorts
+	// MaxChannels is how many channels the client may have open at once.
+	// Zero means no limit.
+	MaxChannels int
+	// MaxForwards is how many forwardings the client may have asked for
+	// and not canceled at once. Zero means no limit.
+	MaxForwards int
+	// IdleTimeout closes the connection once it has had no channel and no
+	// forwarding open for this long. Zero means never.
+	IdleTimeout time.Duration
+	// KeepAliveInterval is how often the client is asked for an answer, to
+	// tell that it is still there. Zero means never.
+	KeepAliveInterval time.Duration
+	// KeepAliveCountMax is how many answers in a row the client may miss
+	// before the connection is closed. Zero means 3.
+	KeepAliveCountMax int
+
+	usage *connUsage
 }
 
 func NewServerConn(conn net.Conn, config *ssh.ServerConfig) (*ServerConn, error) {
@@ -58,6 +81,7 @@ func NewServerConn(conn net.Conn, config *ssh.ServerConfig) (*ServerConn, error)
 		ServerConn: serverConn,
 		Requests:   requests,
 		Channels:   channels,
+		usage:      &connUsage{},
 	}, nil
 }
 
@@ -69,6 +93,14 @@ func NewServerConn(conn net.Conn, config *ssh.ServerConfig) (*ServerConn, error)
 func (s *ServerConn) Handle(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if s.usage == nil {
+		s.usage = &connUsage{}
+	}
+	s.startIdle()
+	defer s.stopIdle()
+	if s.KeepAliveInterval > 0 {
+		go s.keepAlive(ctx.Done())
+	}
 	go s.handleRequests(ctx)
 	s.handleChannels(ctx)
 }
@@ -104,7 +136,18 @@ func (s *ServerConn) handleChannels(ctx context.Context) {
 			chType := newChan.ChannelType()
 			channel, ok := registryChannel[chType]
 			if ok && channel != nil {
-				go channel(ctx, newChan, s)
+				release, ok := s.acquireChannel()
+				if !ok {
+					if s.Logger != nil {
+						s.Logger.Println("channel refused, at MaxChannels or ending:", chType)
+					}
+					newChan.Reject(ssh.ResourceShortage, "too many channels or connection ending")
+					continue
+				}
+				go func() {
+					defer release()
+					channel(ctx, newChan, s)
+				}()
 			} else {
 				if s.Logger != nil {
 					s.Logger.Println("unknown channel type:", chType)

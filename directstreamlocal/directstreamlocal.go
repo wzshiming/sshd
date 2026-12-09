@@ -6,6 +6,7 @@ import (
 	"net"
 
 	"github.com/wzshiming/sshd"
+	"github.com/wzshiming/sshd/internal/tunnel"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -62,8 +63,7 @@ func (s *DirectStreamLocal) Handle(ctx context.Context, newChan ssh.NewChannel, 
 		buf2 = make([]byte, 32*1024)
 	}
 
-	go sshd.DiscardRequests(serverConn.Logger, reqs)
-	err = sshd.Tunnel(ctx, ch, outbound, buf1, buf2)
+	err = tunnel.Channel(ctx, serverConn.Logger, ch, reqs, outbound, buf1, buf2)
 	if err != nil && !sshd.IsClosedConnError(err) && !errors.Is(err, context.Canceled) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("Tunnel:", err)

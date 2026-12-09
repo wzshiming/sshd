@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/sshd"
+	"github.com/wzshiming/sshd/internal/tunnel"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -137,8 +138,8 @@ func (s *Tun) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn *ss
 	defer toClient.done()
 	defer toDevice.done()
 
-	go sshd.DiscardRequests(serverConn.Logger, reqs)
-	err = sshd.Tunnel(ctx, toClient, toDevice, buf1, buf2)
+	go tunnel.DiscardRequests(serverConn.Logger, reqs)
+	err = tunnel.Tunnel(ctx, toClient, toDevice, buf1, buf2)
 	if err != nil && !sshd.IsClosedConnError(err) && !errors.Is(err, context.Canceled) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("Tunnel:", err)

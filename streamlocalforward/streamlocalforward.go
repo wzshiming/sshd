@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/wzshiming/sshd"
+	"github.com/wzshiming/sshd/internal/tunnel"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -72,12 +73,10 @@ func (s *StreamLocalForward) forward(ctx context.Context, serverConn *sshd.Serve
 		return
 	}
 
-	go sshd.DiscardRequests(serverConn.Logger, reqs)
-
-	s.tunnel(ctx, serverConn, conn, chans)
+	s.tunnel(ctx, serverConn, conn, chans, reqs)
 }
 
-func (s *StreamLocalForward) tunnel(ctx context.Context, serverConn *sshd.ServerConn, conn net.Conn, chans ssh.Channel) {
+func (s *StreamLocalForward) tunnel(ctx context.Context, serverConn *sshd.ServerConn, conn net.Conn, chans ssh.Channel, reqs <-chan *ssh.Request) {
 	var buf1, buf2 []byte
 	if serverConn.BytesPool != nil {
 		buf1 = serverConn.BytesPool.Get()
@@ -90,7 +89,7 @@ func (s *StreamLocalForward) tunnel(ctx context.Context, serverConn *sshd.Server
 		buf1 = make([]byte, 32*1024)
 		buf2 = make([]byte, 32*1024)
 	}
-	err := sshd.Tunnel(ctx, conn, chans, buf1, buf2)
+	err := tunnel.Channel(ctx, serverConn.Logger, chans, reqs, conn, buf1, buf2)
 	if err != nil && !sshd.IsClosedConnError(err) && !errors.Is(err, context.Canceled) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("Tunnel:", err)

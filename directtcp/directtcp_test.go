@@ -130,6 +130,54 @@ func TestDirectTCPHalfClose(t *testing.T) {
 	}
 }
 
+// A client that closes its channel leaves no connection to the target
+// behind, even to one that is not done sending, once what it sent is passed
+// on.
+func TestDirectTCPEndsWithChannel(t *testing.T) {
+	received := make(chan string, 1)
+	hold := make(chan struct{})
+	addr := serve(t, "127.0.0.1:0", func(c net.Conn) {
+		got, _ := io.ReadAll(c)
+		received <- string(got)
+		// Never done sending.
+		<-hold
+	})
+	t.Cleanup(func() { close(hold) })
+
+	outbound := make(chan *sshdtest.Closing, 1)
+	srv := sshd.NewServer()
+	srv.ProxyDial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		var dialer net.Dialer
+		conn, err := dialer.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		closing := sshdtest.NotifyClose(conn)
+		outbound <- closing
+		return closing, nil
+	}
+	cli := sshdtest.Dial(t, srv)
+	conn, err := cli.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := sshdtest.Await(t, "what the client sent", func() string { return <-received }); got != "ping" {
+		t.Errorf("the target received %q, want %q", got, "ping")
+	}
+	closing := <-outbound
+	sshdtest.Await(t, "the connection to the target to be closed", func() struct{} {
+		<-closing.Closed()
+		return struct{}{}
+	})
+}
+
 func TestDirectTCPProhibited(t *testing.T) {
 	addr := serve(t, "127.0.0.1:0", echo)
 	asked := &sshdtest.Asked{}

@@ -156,6 +156,63 @@ func TestTCPForwardEndsWithConnection(t *testing.T) {
 	sshdtest.Eventually(t, "the port to be released", func() bool { return free(port) })
 }
 
+// notifyListener hands out the connections it accepts.
+type notifyListener struct {
+	net.Listener
+	accepted chan<- *sshdtest.Closing
+}
+
+func (l notifyListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	closing := sshdtest.NotifyClose(conn)
+	l.accepted <- closing
+	return closing, nil
+}
+
+// A client that closes a forwarded channel leaves no connection behind, even
+// from a peer that is not done sending, once what it sent is passed on.
+func TestTCPForwardEndsWithChannel(t *testing.T) {
+	accepted := make(chan *sshdtest.Closing, 1)
+	srv := sshd.NewServer()
+	srv.ProxyListen = func(ctx context.Context, network, address string) (net.Listener, error) {
+		var lc net.ListenConfig
+		ln, err := lc.Listen(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return notifyListener{ln, accepted}, nil
+	}
+	cli := sshdtest.Dial(t, srv)
+	ln, err := cli.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		conn.Write([]byte("ping"))
+		conn.Close()
+	}()
+
+	// The peer reads what the client sent, and sends nothing.
+	conn := dial(t, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	got, err := io.ReadAll(conn)
+	if err != nil || string(got) != "ping" {
+		t.Fatalf("the peer read %q, %v, want %q", got, err, "ping")
+	}
+	closing := sshdtest.Await(t, "the connection to be accepted", func() *sshdtest.Closing { return <-accepted })
+	sshdtest.Await(t, "the connection to be closed", func() struct{} {
+		<-closing.Closed()
+		return struct{}{}
+	})
+}
+
 // A connection the client refuses is closed, and the forward goes on.
 func TestTCPForwardRefusedChannel(t *testing.T) {
 	conn, chans, reqs := sshdtest.DialConn(t, sshd.NewServer())

@@ -159,3 +159,30 @@ func (a *Asked) List() []string {
 
 // For returns a as the UserPermissions of a server.
 func (a *Asked) For(string) sshd.Permissions { return a }
+
+// Closing is a connection that tells when it is closed. Its CloseWrite is
+// that of the connection it wraps.
+type Closing struct {
+	net.Conn
+	once   sync.Once
+	closed chan struct{}
+}
+
+// NotifyClose wraps conn, which has a CloseWrite method.
+func NotifyClose(conn net.Conn) *Closing {
+	return &Closing{Conn: conn, closed: make(chan struct{})}
+}
+
+func (c *Closing) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+func (c *Closing) CloseWrite() error {
+	return c.Conn.(interface{ CloseWrite() error }).CloseWrite()
+}
+
+// Closed is closed once Close is called.
+func (c *Closing) Closed() <-chan struct{} {
+	return c.closed
+}

@@ -3,6 +3,7 @@ package sshd
 import (
 	"context"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/wzshiming/sshd/internal/tunnel"
@@ -11,18 +12,43 @@ import (
 
 type HandleChannelFunc func(ctx context.Context, newChan ssh.NewChannel, serverConn *ServerConn)
 
+// registryMu guards registryChannel and registryRequest: a handler may be
+// registered while connections are being served.
+var registryMu sync.RWMutex
+
 var registryChannel = map[string]HandleChannelFunc{}
 
+// RegistryHandleChannel registers the handler of the channels of a type, for
+// every Server of the process. It may be called while connections are served.
 func RegistryHandleChannel(name string, fun HandleChannelFunc) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
 	registryChannel[name] = fun
+}
+
+func lookupChannel(name string) HandleChannelFunc {
+	registryMu.RLock()
+	defer registryMu.RUnlock()
+	return registryChannel[name]
 }
 
 type HandleRequestFunc func(ctx context.Context, req *ssh.Request, serverConn *ServerConn)
 
 var registryRequest = map[string]HandleRequestFunc{}
 
+// RegistryHandleRequest registers the handler of the global requests of a
+// type, for every Server of the process. It may be called while connections
+// are served.
 func RegistryHandleRequest(name string, fun HandleRequestFunc) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
 	registryRequest[name] = fun
+}
+
+func lookupRequest(name string) HandleRequestFunc {
+	registryMu.RLock()
+	defer registryMu.RUnlock()
+	return registryRequest[name]
 }
 
 // ServerConn Handling for a single incoming connection
@@ -115,7 +141,7 @@ func (s *ServerConn) handleRequests(ctx context.Context) {
 			if !ok {
 				return
 			}
-			if handle, ok := registryRequest[req.Type]; ok && handle != nil {
+			if handle := lookupRequest(req.Type); handle != nil {
 				handle(ctx, req, s)
 				continue
 			} else if req.WantReply {
@@ -135,8 +161,7 @@ func (s *ServerConn) handleChannels(ctx context.Context) {
 				return
 			}
 			chType := newChan.ChannelType()
-			channel, ok := registryChannel[chType]
-			if ok && channel != nil {
+			if channel := lookupChannel(chType); channel != nil {
 				release, ok := s.acquireChannel()
 				if !ok {
 					if s.Logger != nil {

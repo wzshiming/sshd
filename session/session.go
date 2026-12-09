@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
+	"sync"
 
 	"github.com/google/shlex"
 	"github.com/wzshiming/sshd"
@@ -201,8 +203,14 @@ func (s *Session) Shell(ctx context.Context, serverConn *sshd.ServerConn, ch ssh
 	return fmt.Errorf("not support shell")
 }
 
-// Execute a process for the channel. Once the process has ended, the channel
-// is sent its exit status and cancel is called.
+// Execute a process for the channel. Once the process has ended, and its
+// output has been sent, the channel is sent its exit status and cancel is
+// called.
+//
+// The output is sent until its end, also when it is held open by a process
+// that the command left running, as OpenSSH does. Once ctx is done, which is
+// when the session ends, the process and those it started in its process
+// group are killed, and their output is no longer waited for.
 func (s *Session) Execute(ctx context.Context, serverConn *sshd.ServerConn, ch ssh.Channel, cancel func(), cmd string) error {
 	c, err := shlex.Split(cmd)
 	if err != nil {
@@ -214,27 +222,71 @@ func (s *Session) Execute(ctx context.Context, serverConn *sshd.ServerConn, ch s
 	command := exec.CommandContext(ctx, c[0], c[1:]...)
 	command.Env = serverConn.Environ
 	command.Dir = serverConn.Dir
-	command.Stdout = ch
-	command.Stderr = ch.Stderr()
+	setProcessGroup(command)
 	// Not the channel as Stdin: Wait would wait for the client to end its
 	// input, also when the process has ended without reading it.
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return err
 	}
+	// Nor as Stdout and Stderr: Wait would wait for their end, which a
+	// process left running holds off, also once ctx is done. The pipes
+	// here are read until their end, or until ctx is done.
+	stdout, stdoutW, err := os.Pipe()
+	if err != nil {
+		stdin.Close()
+		return err
+	}
+	stderr, stderrW, err := os.Pipe()
+	if err != nil {
+		stdin.Close()
+		stdout.Close()
+		stdoutW.Close()
+		return err
+	}
+	command.Stdout = stdoutW
+	command.Stderr = stderrW
 
 	err = command.Start()
+	// The process has its own copies of the write ends.
+	stdoutW.Close()
+	stderrW.Close()
 	if err != nil {
+		stdout.Close()
+		stderr.Close()
 		return err
 	}
 	go func() {
 		io.Copy(stdin, ch)
 		stdin.Close()
 	}()
+	var copies sync.WaitGroup
+	copies.Add(2)
 	go func() {
-		// The output is written when Wait returns, whatever it returns:
-		// how the process ended is in its state.
+		defer copies.Done()
+		io.Copy(ch, stdout)
+	}()
+	go func() {
+		defer copies.Done()
+		io.Copy(ch.Stderr(), stderr)
+	}()
+	copied := make(chan struct{})
+	go func() {
+		copies.Wait()
+		close(copied)
+	}()
+	go func() {
+		defer stdout.Close()
+		defer stderr.Close()
 		command.Wait()
+		select {
+		case <-copied:
+		case <-ctx.Done():
+			// Closing the read ends ends the copies.
+			stdout.Close()
+			stderr.Close()
+			<-copied
+		}
 		b := ssh.Marshal(sshd.ExitStatusMsg{Status: exitStatus(command.ProcessState)})
 		ch.SendRequest("exit-status", false, b)
 		cancel()

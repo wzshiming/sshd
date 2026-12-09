@@ -338,3 +338,75 @@ func TestTCPForwardMaxForwards(t *testing.T) {
 	}
 	ln.Close()
 }
+
+type forwardMsg struct {
+	Addr string
+	Port uint32
+}
+
+// Two forwards of one port on different addresses are apart: canceling one
+// leaves the other.
+func TestTCPForwardSamePortOtherAddress(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skip("127.0.0.2 cannot be listened on:", err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	probe.Close()
+
+	cli := sshdtest.Dial(t, sshd.NewServer())
+	for _, addr := range []string{"127.0.0.1", "127.0.0.2"} {
+		ok, _, err := cli.SendRequest("tcpip-forward", true, ssh.Marshal(forwardMsg{addr, uint32(port)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			t.Fatalf("forward of %s:%d refused", addr, port)
+		}
+	}
+	ok, _, err := cli.SendRequest("cancel-tcpip-forward", true, ssh.Marshal(forwardMsg{"127.0.0.1", uint32(port)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("cancel refused")
+	}
+	sshdtest.Eventually(t, "127.0.0.1 to be released", func() bool { return free(port) })
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.2", strconv.Itoa(port)), sshdtest.Timeout)
+	if err != nil {
+		t.Fatalf("the forward of 127.0.0.2 ended with the other: %v", err)
+	}
+	conn.Close()
+}
+
+// A port the connection forwards already is refused, and the forward it has
+// goes on.
+func TestTCPForwardAgain(t *testing.T) {
+	cli := sshdtest.Dial(t, sshd.NewServer())
+	ln, err := cli.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go echo(ln)
+	port := ln.Addr().(*net.TCPAddr).Port
+	ok, _, err := cli.SendRequest("tcpip-forward", true, ssh.Marshal(forwardMsg{"127.0.0.1", uint32(port)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("a port forwarded already was forwarded again")
+	}
+	roundTrip(t, dial(t, "127.0.0.1", port))
+}
+
+// Canceling a forward the connection does not have fails.
+func TestTCPForwardCancelUnknown(t *testing.T) {
+	cli := sshdtest.Dial(t, sshd.NewServer())
+	ok, _, err := cli.SendRequest("cancel-tcpip-forward", true, ssh.Marshal(forwardMsg{"127.0.0.1", 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("canceling no forward succeeded")
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/wzshiming/sshd"
+	"github.com/wzshiming/sshd/internal/accept"
 	"github.com/wzshiming/sshd/internal/tunnel"
 	"golang.org/x/crypto/ssh"
 )
@@ -18,10 +19,13 @@ type TCPForward struct {
 	cancels map[cancelKey]*forward
 }
 
-// cancelKey scopes a forwarded port to its connection so one
-// connection cannot cancel another connection's forward.
+// cancelKey is a forward as the client names it, by the address it asked
+// for and the port listened on, scoped to its connection so one connection
+// cannot cancel another connection's forward. Two forwards of one port on
+// different addresses are apart, as OpenSSH has them.
 type cancelKey struct {
 	conn *sshd.ServerConn
+	addr string
 	port uint32
 }
 
@@ -41,17 +45,24 @@ func (s *TCPForward) forwardListener(ctx context.Context, serverConn *sshd.Serve
 	stop := context.AfterFunc(ctx, func() { f.listener.Close() })
 	defer stop()
 
+	// A temporary error, as when the process is out of file descriptors, is
+	// waited out: the forward is not to end while the client counts on it.
+	var backoff accept.Backoff
 	for {
 		conn, err := f.listener.Accept()
 		if err != nil {
 			if sshd.IsClosedConnError(err) {
 				return
 			}
+			if accept.Temporary(err) && backoff.Wait(ctx, serverConn.Logger, err) {
+				continue
+			}
 			if serverConn.Logger != nil {
 				serverConn.Logger.Println("listen Accept:", err)
 			}
 			return
 		}
+		backoff.Reset()
 
 		// The client takes its time to answer, or refuses: neither is to
 		// keep the connections after this one waiting.
@@ -131,7 +142,15 @@ func (s *TCPForward) Forward(ctx context.Context, req *ssh.Request, serverConn *
 		return
 	}
 
-	s.cancelPort(serverConn, m.LPort)
+	// A port asked for again is refused, as OpenSSH does: the forward the
+	// client has is not to end behind its back.
+	if m.LPort != 0 && s.has(cancelKey{serverConn, m.LAddr, m.LPort}) {
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("forward refused, already forwarded:", name, local)
+		}
+		req.Reply(false, nil)
+		return
+	}
 
 	done, ok := serverConn.AcquireForward()
 	if !ok {
@@ -164,7 +183,15 @@ func (s *TCPForward) Forward(ctx context.Context, req *ssh.Request, serverConn *
 	}
 
 	f := &forward{listener: listener, done: done, addr: m.LAddr, port: port}
-	s.setCancelPort(serverConn, f)
+	if !s.add(serverConn, f) {
+		listener.Close()
+		done()
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("forward refused, already forwarded:", name, local)
+		}
+		req.Reply(false, nil)
+		return
+	}
 	go s.forwardListener(ctx, serverConn, f)
 
 	resp := ssh.Marshal(sshd.ForwardResponseMsg{
@@ -202,43 +229,56 @@ func (s *TCPForward) Cancel(ctx context.Context, req *ssh.Request, serverConn *s
 		return
 	}
 
-	s.cancelPort(serverConn, m.LPort)
-	req.Reply(true, nil)
+	// Only a forward the connection has is canceled, and the client is
+	// told so.
+	req.Reply(s.cancel(cancelKey{serverConn, m.LAddr, m.LPort}), nil)
 }
 
-func (s *TCPForward) cancelPort(serverConn *sshd.ServerConn, port uint32) {
+func (s *TCPForward) has(key cancelKey) bool {
 	s.mut.Lock()
 	defer s.mut.Unlock()
-	key := cancelKey{serverConn, port}
-	if f, ok := s.cancels[key]; ok {
-		f.listener.Close()
-		f.done()
-		delete(s.cancels, key)
-	}
+	_, ok := s.cancels[key]
+	return ok
 }
 
-func (s *TCPForward) setCancelPort(serverConn *sshd.ServerConn, f *forward) {
+// cancel ends the forward of key, and reports whether there was one.
+func (s *TCPForward) cancel(key cancelKey) bool {
+	s.mut.Lock()
+	defer s.mut.Unlock()
+	f, ok := s.cancels[key]
+	if !ok {
+		return false
+	}
+	f.listener.Close()
+	f.done()
+	delete(s.cancels, key)
+	return true
+}
+
+// add records f to be canceled by the client, and reports false if the
+// connection has a forward of the same address and port already.
+func (s *TCPForward) add(serverConn *sshd.ServerConn, f *forward) bool {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 	if s.cancels == nil {
 		s.cancels = map[cancelKey]*forward{}
 	}
-	key := cancelKey{serverConn, f.port}
-	if old, ok := s.cancels[key]; ok {
-		old.listener.Close()
-		old.done()
+	key := cancelKey{serverConn, f.addr, f.port}
+	if _, ok := s.cancels[key]; ok {
+		return false
 	}
 	s.cancels[key] = f
+	return true
 }
 
 // release closes a forward that is over, and forgets it unless another has
-// taken its port since.
+// taken its address and port since.
 func (s *TCPForward) release(serverConn *sshd.ServerConn, f *forward) {
 	f.listener.Close()
 	f.done()
 	s.mut.Lock()
 	defer s.mut.Unlock()
-	key := cancelKey{serverConn, f.port}
+	key := cancelKey{serverConn, f.addr, f.port}
 	if s.cancels[key] == f {
 		delete(s.cancels, key)
 	}

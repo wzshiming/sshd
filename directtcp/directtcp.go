@@ -2,8 +2,9 @@ package directtcp
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"net"
+	"strconv"
 
 	"github.com/wzshiming/sshd"
 	"golang.org/x/crypto/ssh"
@@ -22,7 +23,7 @@ func (s *DirectTCP) Handle(ctx context.Context, newChan ssh.NewChannel, serverCo
 		return
 	}
 
-	remote := fmt.Sprintf("%s:%d", msg.RAddr, msg.RPort)
+	remote := net.JoinHostPort(msg.RAddr, strconv.FormatUint(uint64(msg.RPort), 10))
 	if serverConn.Permissions != nil && !serverConn.Permissions.Allow(name, remote) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("prohibited:", name, remote)
@@ -65,7 +66,7 @@ func (s *DirectTCP) Handle(ctx context.Context, newChan ssh.NewChannel, serverCo
 
 	go sshd.DiscardRequests(serverConn.Logger, reqs)
 	err = sshd.Tunnel(ctx, ch, outbound, buf1, buf2)
-	if err != nil && !sshd.IsClosedConnError(err) {
+	if err != nil && !sshd.IsClosedConnError(err) && !errors.Is(err, context.Canceled) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("Tunnel:", err)
 		}

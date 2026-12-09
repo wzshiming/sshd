@@ -62,7 +62,13 @@ func NewServerConn(conn net.Conn, config *ssh.ServerConfig) (*ServerConn, error)
 }
 
 // Handle a single established connection
+//
+// The context the handlers of its channels and requests are given is done
+// when Handle returns, which is when the connection ends or ctx is done:
+// what they start for the connection is to end with that context.
 func (s *ServerConn) Handle(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	go s.handleRequests(ctx)
 	s.handleChannels(ctx)
 }

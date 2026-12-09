@@ -2,6 +2,7 @@ package directstreamlocal
 
 import (
 	"context"
+	"errors"
 	"net"
 
 	"github.com/wzshiming/sshd"
@@ -63,7 +64,7 @@ func (s *DirectStreamLocal) Handle(ctx context.Context, newChan ssh.NewChannel, 
 
 	go sshd.DiscardRequests(serverConn.Logger, reqs)
 	err = sshd.Tunnel(ctx, ch, outbound, buf1, buf2)
-	if err != nil && !sshd.IsClosedConnError(err) {
+	if err != nil && !sshd.IsClosedConnError(err) && !errors.Is(err, context.Canceled) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("Tunnel:", err)
 		}

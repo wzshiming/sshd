@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 
@@ -30,15 +31,20 @@ func (s *Session) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn
 		}
 		return
 	}
-	defer func() {
-		b := ssh.Marshal(sshd.ExitStatusMsg{})
-		ch.SendRequest("exit-status", false, b)
-		ch.Close()
-	}()
+	defer ch.Close()
+
+	// The environment a session sets is its own: the sessions of a
+	// connection are apart from each other, and may be at it at once.
+	conn := *serverConn
+	conn.Environ = append([]string(nil), serverConn.Environ...)
+	serverConn = &conn
 
 	var (
 		ptyReq        *sshd.PtyRequestMsg
 		winChangeChan chan *sshd.PtyWindowChangeMsg
+		// started is set once the session runs its shell or command: it
+		// runs one, and no other after.
+		started bool
 	)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -55,6 +61,10 @@ func (s *Session) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn
 			if serverConn.Permissions != nil && !serverConn.Permissions.Allow(name, req.Type) {
 				if serverConn.Logger != nil {
 					serverConn.Logger.Println("error administratively req:", req.Type)
+				}
+				// Answered all the same: the client waits for it.
+				if req.WantReply {
+					req.Reply(false, nil)
 				}
 				continue
 			}
@@ -100,13 +110,22 @@ func (s *Session) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn
 				}
 				s.Setenv(serverConn, envreq.Name, envreq.Value)
 			case "shell":
+				if started {
+					if serverConn.Logger != nil {
+						serverConn.Logger.Println("error execute: session already started")
+					}
+					sess = false
+					break
+				}
 				err := s.Shell(ctx, serverConn, ch, cancel, ptyReq, winChangeChan)
 				if err != nil {
 					if serverConn.Logger != nil {
 						serverConn.Logger.Println("error execute:", err)
 					}
 					sess = false
+					break
 				}
+				started = true
 			case "exec":
 				execReq := &sshd.ExecMsg{}
 				if err := ssh.Unmarshal(req.Payload, execReq); err != nil {
@@ -115,13 +134,22 @@ func (s *Session) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn
 					}
 					return
 				}
+				if started {
+					if serverConn.Logger != nil {
+						serverConn.Logger.Println("error execute: session already started")
+					}
+					sess = false
+					break
+				}
 				err := s.Execute(ctx, serverConn, ch, cancel, execReq.Command)
 				if err != nil {
 					if serverConn.Logger != nil {
 						serverConn.Logger.Println("error execute:", err)
 					}
 					sess = false
+					break
 				}
+				started = true
 			case "subsystem":
 				subsystemReq := &sshd.SubsystemRequestMsg{}
 				if err := ssh.Unmarshal(req.Payload, subsystemReq); err != nil {
@@ -166,7 +194,8 @@ func (s *Session) Shell(ctx context.Context, serverConn *sshd.ServerConn, ch ssh
 	return fmt.Errorf("not support shell")
 }
 
-// Execute a process for the channel.
+// Execute a process for the channel. Once the process has ended, the channel
+// is sent its exit status and cancel is called.
 func (s *Session) Execute(ctx context.Context, serverConn *sshd.ServerConn, ch ssh.Channel, cancel func(), cmd string) error {
 	c, err := shlex.Split(cmd)
 	if err != nil {
@@ -179,15 +208,28 @@ func (s *Session) Execute(ctx context.Context, serverConn *sshd.ServerConn, ch s
 	command.Env = serverConn.Environ
 	command.Dir = serverConn.Dir
 	command.Stdout = ch
-	command.Stdin = ch
 	command.Stderr = ch.Stderr()
+	// Not the channel as Stdin: Wait would wait for the client to end its
+	// input, also when the process has ended without reading it.
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		return err
+	}
 
 	err = command.Start()
 	if err != nil {
 		return err
 	}
 	go func() {
+		io.Copy(stdin, ch)
+		stdin.Close()
+	}()
+	go func() {
+		// The output is written when Wait returns, whatever it returns:
+		// how the process ended is in its state.
 		command.Wait()
+		b := ssh.Marshal(sshd.ExitStatusMsg{Status: exitStatus(command.ProcessState)})
+		ch.SendRequest("exit-status", false, b)
 		cancel()
 	}()
 	return nil

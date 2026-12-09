@@ -2,8 +2,7 @@ package tcpforward
 
 import (
 	"context"
-	"fmt"
-	"io"
+	"errors"
 	"net"
 	"strconv"
 	"sync"
@@ -15,7 +14,7 @@ import (
 // TCPForward Handling for a single incoming connection
 type TCPForward struct {
 	mut     sync.Mutex
-	cancels map[cancelKey]io.Closer
+	cancels map[cancelKey]*forward
 }
 
 // cancelKey scopes a forwarded port to its connection so one
@@ -25,18 +24,22 @@ type cancelKey struct {
 	port uint32
 }
 
-func (s *TCPForward) forwardListener(ctx context.Context, serverConn *sshd.ServerConn, listener net.Listener) {
-	defer listener.Close()
-	_, port, err := ParseAddr(listener.Addr().String())
-	if err != nil {
-		if serverConn.Logger != nil {
-			serverConn.Logger.Println("ParseAddr:", err)
-		}
-		return
-	}
+// forward is one port listened on for a connection.
+type forward struct {
+	listener net.Listener
+	// addr is the address the client asked to be listened on, as it asked.
+	addr string
+	port uint32
+}
+
+func (s *TCPForward) forwardListener(ctx context.Context, serverConn *sshd.ServerConn, f *forward) {
+	defer s.release(serverConn, f)
+	// The forward is of the connection, and ends with it.
+	stop := context.AfterFunc(ctx, func() { f.listener.Close() })
+	defer stop()
 
 	for {
-		conn, err := listener.Accept()
+		conn, err := f.listener.Accept()
 		if err != nil {
 			if sshd.IsClosedConnError(err) {
 				return
@@ -47,33 +50,43 @@ func (s *TCPForward) forwardListener(ctx context.Context, serverConn *sshd.Serve
 			return
 		}
 
-		ohost, oport, err := ParseAddr(conn.RemoteAddr().String())
-		if err != nil {
-			if serverConn.Logger != nil {
-				serverConn.Logger.Println("ParseAddr:", err)
-			}
-			return
-		}
-		resp := sshd.ForwardedTCPPayload{
-			Addr:       "0.0.0.0",
-			Port:       port,
-			OriginAddr: ohost,
-			OriginPort: oport,
-		}
-
-		data := ssh.Marshal(resp)
-		chans, reqs, err := serverConn.OpenChannel("forwarded-tcpip", data)
-		if err != nil {
-			if serverConn.Logger != nil {
-				serverConn.Logger.Println("OpenChannel:", err)
-			}
-			return
-		}
-
-		go sshd.DiscardRequests(serverConn.Logger, reqs)
-
-		go s.tunnel(ctx, serverConn, conn, chans)
+		// The client takes its time to answer, or refuses: neither is to
+		// keep the connections after this one waiting.
+		go s.forward(ctx, serverConn, f, conn)
 	}
+}
+
+func (s *TCPForward) forward(ctx context.Context, serverConn *sshd.ServerConn, f *forward, conn net.Conn) {
+	ohost, oport, err := ParseAddr(conn.RemoteAddr().String())
+	if err != nil {
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("ParseAddr:", err)
+		}
+		conn.Close()
+		return
+	}
+	// The address that was connected is the one of the request: a client
+	// finds the forward by it.
+	resp := sshd.ForwardedTCPPayload{
+		Addr:       f.addr,
+		Port:       f.port,
+		OriginAddr: ohost,
+		OriginPort: oport,
+	}
+
+	data := ssh.Marshal(resp)
+	chans, reqs, err := serverConn.OpenChannel("forwarded-tcpip", data)
+	if err != nil {
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("OpenChannel:", err)
+		}
+		conn.Close()
+		return
+	}
+
+	go sshd.DiscardRequests(serverConn.Logger, reqs)
+
+	s.tunnel(ctx, serverConn, conn, chans)
 }
 
 func (s *TCPForward) tunnel(ctx context.Context, serverConn *sshd.ServerConn, conn net.Conn, chans ssh.Channel) {
@@ -90,7 +103,7 @@ func (s *TCPForward) tunnel(ctx context.Context, serverConn *sshd.ServerConn, co
 		buf2 = make([]byte, 32*1024)
 	}
 	err := sshd.Tunnel(ctx, conn, chans, buf1, buf2)
-	if err != nil && !sshd.IsClosedConnError(err) {
+	if err != nil && !sshd.IsClosedConnError(err) && !errors.Is(err, context.Canceled) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("Tunnel:", err)
 		}
@@ -108,8 +121,11 @@ func (s *TCPForward) Forward(ctx context.Context, req *ssh.Request, serverConn *
 		return
 	}
 
-	local := fmt.Sprintf("%s:%d", formatLocalAddr(m.LAddr), m.LPort)
+	local := localAddr(m)
 	if serverConn.Permissions != nil && !serverConn.Permissions.Allow(name, local) {
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("prohibited:", name, local)
+		}
 		req.Reply(false, nil)
 		return
 	}
@@ -130,12 +146,14 @@ func (s *TCPForward) Forward(ctx context.Context, req *ssh.Request, serverConn *
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("ParseAddr:", err)
 		}
+		listener.Close()
 		req.Reply(false, nil)
 		return
 	}
 
-	s.setCancelPort(serverConn, port, listener)
-	go s.forwardListener(ctx, serverConn, listener)
+	f := &forward{listener: listener, addr: m.LAddr, port: port}
+	s.setCancelPort(serverConn, f)
+	go s.forwardListener(ctx, serverConn, f)
 
 	resp := ssh.Marshal(sshd.ForwardResponseMsg{
 		Port: port,
@@ -163,8 +181,11 @@ func (s *TCPForward) Cancel(ctx context.Context, req *ssh.Request, serverConn *s
 		return
 	}
 
-	local := fmt.Sprintf("%s:%d", formatLocalAddr(m.LAddr), m.LPort)
+	local := localAddr(m)
 	if serverConn.Permissions != nil && !serverConn.Permissions.Allow(name, local) {
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("prohibited:", name, local)
+		}
 		req.Reply(false, nil)
 		return
 	}
@@ -177,23 +198,35 @@ func (s *TCPForward) cancelPort(serverConn *sshd.ServerConn, port uint32) {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 	key := cancelKey{serverConn, port}
-	if cancel, ok := s.cancels[key]; ok {
-		cancel.Close()
+	if f, ok := s.cancels[key]; ok {
+		f.listener.Close()
 		delete(s.cancels, key)
 	}
 }
 
-func (s *TCPForward) setCancelPort(serverConn *sshd.ServerConn, port uint32, cf io.Closer) {
+func (s *TCPForward) setCancelPort(serverConn *sshd.ServerConn, f *forward) {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 	if s.cancels == nil {
-		s.cancels = map[cancelKey]io.Closer{}
+		s.cancels = map[cancelKey]*forward{}
 	}
-	key := cancelKey{serverConn, port}
-	if cancel, ok := s.cancels[key]; ok {
-		cancel.Close()
+	key := cancelKey{serverConn, f.port}
+	if old, ok := s.cancels[key]; ok {
+		old.listener.Close()
 	}
-	s.cancels[key] = cf
+	s.cancels[key] = f
+}
+
+// release closes a forward that is over, and forgets it unless another has
+// taken its port since.
+func (s *TCPForward) release(serverConn *sshd.ServerConn, f *forward) {
+	f.listener.Close()
+	s.mut.Lock()
+	defer s.mut.Unlock()
+	key := cancelKey{serverConn, f.port}
+	if s.cancels[key] == f {
+		delete(s.cancels, key)
+	}
 }
 
 func ParseAddr(addr string) (string, uint32, error) {
@@ -208,16 +241,22 @@ func ParseAddr(addr string) (string, uint32, error) {
 	return host, uint32(port), nil
 }
 
+// localAddr returns the address listened on for a request, which is also
+// what permissions are asked about.
+func localAddr(m sshd.ForwardMsg) string {
+	return net.JoinHostPort(formatLocalAddr(m.LAddr), strconv.FormatUint(uint64(m.LPort), 10))
+}
+
+// formatLocalAddr returns the host to listen on for the address of a
+// request: none for every interface, the address itself if it is one, and
+// the loopback for a name, which is not resolved.
 func formatLocalAddr(addr string) string {
-	if addr == "" {
+	if addr == "" || addr == "*" {
 		return ""
 	}
 	ip := net.ParseIP(addr)
 	if ip == nil {
 		return "127.0.0.1"
 	}
-	if ip.IsLoopback() {
-		return ip.String()
-	}
-	return ""
+	return ip.String()
 }

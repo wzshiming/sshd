@@ -1,6 +1,10 @@
 package tcpforward
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/wzshiming/sshd"
+)
 
 func TestFormatLocalAddr(t *testing.T) {
 	for _, tt := range []struct {
@@ -35,5 +39,32 @@ func TestParseAddr(t *testing.T) {
 	}
 	if _, _, err := ParseAddr("no port"); err == nil {
 		t.Error("ParseAddr took an address without a port")
+	}
+}
+
+func TestLocalAddrGatewayPorts(t *testing.T) {
+	for _, tt := range []struct {
+		addr string
+		gp   sshd.GatewayPorts
+		want string
+	}{
+		{"0.0.0.0", sshd.GatewayPortsClientSpecified, "0.0.0.0:22"},
+		{"", sshd.GatewayPortsClientSpecified, ":22"},
+
+		{"", sshd.GatewayPortsLoopback, "127.0.0.1:22"},
+		{"*", sshd.GatewayPortsLoopback, "127.0.0.1:22"},
+		{"0.0.0.0", sshd.GatewayPortsLoopback, "127.0.0.1:22"},
+		{"192.0.2.1", sshd.GatewayPortsLoopback, "127.0.0.1:22"},
+		{"localhost", sshd.GatewayPortsLoopback, "127.0.0.1:22"},
+		{"127.0.0.2", sshd.GatewayPortsLoopback, "127.0.0.2:22"},
+		{"::1", sshd.GatewayPortsLoopback, "[::1]:22"},
+
+		{"127.0.0.1", sshd.GatewayPortsAny, ":22"},
+		{"localhost", sshd.GatewayPortsAny, ":22"},
+	} {
+		got := localAddr(sshd.ForwardMsg{LAddr: tt.addr, LPort: 22}, tt.gp)
+		if got != tt.want {
+			t.Errorf("localAddr(%q, %v) = %q, want %q", tt.addr, tt.gp, got, tt.want)
+		}
 	}
 }

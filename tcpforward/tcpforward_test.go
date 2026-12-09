@@ -233,3 +233,51 @@ func TestTCPForwardProhibited(t *testing.T) {
 		t.Errorf("permissions were asked %q, want %q", got, want)
 	}
 }
+
+// A forward with GatewayPorts no is listened on the loopback, whatever the
+// client asks for.
+func TestTCPForwardGatewayPortsLoopback(t *testing.T) {
+	listened := make(chan string, 1)
+	srv := sshd.NewServer()
+	srv.GatewayPorts = sshd.GatewayPortsLoopback
+	srv.ProxyListen = func(ctx context.Context, network, address string) (net.Listener, error) {
+		listened <- address
+		return net.Listen(network, address)
+	}
+	cli := sshdtest.Dial(t, srv)
+	ln, err := cli.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go echo(ln)
+
+	if got, want := <-listened, "127.0.0.1:0"; got != want {
+		t.Errorf("listened on %q, want %q", got, want)
+	}
+	roundTrip(t, dial(t, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port))
+}
+
+func TestTCPForwardMaxForwards(t *testing.T) {
+	srv := sshd.NewServer()
+	srv.MaxForwards = 1
+	cli := sshdtest.Dial(t, srv)
+	ln, err := cli.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err := cli.Listen("tcp", "127.0.0.1:0"); err == nil {
+		other.Close()
+		t.Fatal("a forward beyond MaxForwards was listened on")
+	}
+
+	// A canceled one makes room for another at once.
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ln, err = cli.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("no room after a cancel: %v", err)
+	}
+	ln.Close()
+}

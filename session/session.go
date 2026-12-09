@@ -108,6 +108,13 @@ func (s *Session) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn
 					}
 					return
 				}
+				if serverConn.AcceptEnv != nil && !serverConn.AcceptEnv(envreq.Name) {
+					if serverConn.Logger != nil {
+						serverConn.Logger.Println("refused environment variable:", envreq.Name)
+					}
+					sess = false
+					break
+				}
 				s.Setenv(serverConn, envreq.Name, envreq.Value)
 			case "shell":
 				if started {

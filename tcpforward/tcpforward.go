@@ -27,6 +27,8 @@ type cancelKey struct {
 // forward is one port listened on for a connection.
 type forward struct {
 	listener net.Listener
+	// done releases what the forward counts against the connection.
+	done func()
 	// addr is the address the client asked to be listened on, as it asked.
 	addr string
 	port uint32
@@ -121,7 +123,7 @@ func (s *TCPForward) Forward(ctx context.Context, req *ssh.Request, serverConn *
 		return
 	}
 
-	local := localAddr(m)
+	local := localAddr(m, serverConn.GatewayPorts)
 	if serverConn.Permissions != nil && !serverConn.Permissions.Allow(name, local) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("prohibited:", name, local)
@@ -132,8 +134,18 @@ func (s *TCPForward) Forward(ctx context.Context, req *ssh.Request, serverConn *
 
 	s.cancelPort(serverConn, m.LPort)
 
+	done, ok := serverConn.AcquireForward()
+	if !ok {
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("forward refused, at MaxForwards or ending:", name, local)
+		}
+		req.Reply(false, nil)
+		return
+	}
+
 	listener, err := s.proxyListen(ctx, serverConn, "tcp", local)
 	if err != nil {
+		done()
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("Listen:", err)
 		}
@@ -147,11 +159,12 @@ func (s *TCPForward) Forward(ctx context.Context, req *ssh.Request, serverConn *
 			serverConn.Logger.Println("ParseAddr:", err)
 		}
 		listener.Close()
+		done()
 		req.Reply(false, nil)
 		return
 	}
 
-	f := &forward{listener: listener, addr: m.LAddr, port: port}
+	f := &forward{listener: listener, done: done, addr: m.LAddr, port: port}
 	s.setCancelPort(serverConn, f)
 	go s.forwardListener(ctx, serverConn, f)
 
@@ -181,7 +194,7 @@ func (s *TCPForward) Cancel(ctx context.Context, req *ssh.Request, serverConn *s
 		return
 	}
 
-	local := localAddr(m)
+	local := localAddr(m, serverConn.GatewayPorts)
 	if serverConn.Permissions != nil && !serverConn.Permissions.Allow(name, local) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("prohibited:", name, local)
@@ -200,6 +213,7 @@ func (s *TCPForward) cancelPort(serverConn *sshd.ServerConn, port uint32) {
 	key := cancelKey{serverConn, port}
 	if f, ok := s.cancels[key]; ok {
 		f.listener.Close()
+		f.done()
 		delete(s.cancels, key)
 	}
 }
@@ -213,6 +227,7 @@ func (s *TCPForward) setCancelPort(serverConn *sshd.ServerConn, f *forward) {
 	key := cancelKey{serverConn, f.port}
 	if old, ok := s.cancels[key]; ok {
 		old.listener.Close()
+		old.done()
 	}
 	s.cancels[key] = f
 }
@@ -221,6 +236,7 @@ func (s *TCPForward) setCancelPort(serverConn *sshd.ServerConn, f *forward) {
 // taken its port since.
 func (s *TCPForward) release(serverConn *sshd.ServerConn, f *forward) {
 	f.listener.Close()
+	f.done()
 	s.mut.Lock()
 	defer s.mut.Unlock()
 	key := cancelKey{serverConn, f.port}
@@ -243,8 +259,27 @@ func ParseAddr(addr string) (string, uint32, error) {
 
 // localAddr returns the address listened on for a request, which is also
 // what permissions are asked about.
-func localAddr(m sshd.ForwardMsg) string {
-	return net.JoinHostPort(formatLocalAddr(m.LAddr), strconv.FormatUint(uint64(m.LPort), 10))
+func localAddr(m sshd.ForwardMsg, gatewayPorts sshd.GatewayPorts) string {
+	var host string
+	switch gatewayPorts {
+	case sshd.GatewayPortsAny:
+		host = ""
+	case sshd.GatewayPortsLoopback:
+		host = loopbackAddr(m.LAddr)
+	default:
+		host = formatLocalAddr(m.LAddr)
+	}
+	return net.JoinHostPort(host, strconv.FormatUint(uint64(m.LPort), 10))
+}
+
+// loopbackAddr returns the host to listen on for the address of a request
+// that may only be reached from the host itself: the address if it is a
+// loopback one, else 127.0.0.1.
+func loopbackAddr(addr string) string {
+	if ip := net.ParseIP(addr); ip != nil && ip.IsLoopback() {
+		return ip.String()
+	}
+	return "127.0.0.1"
 }
 
 // formatLocalAddr returns the host to listen on for the address of a

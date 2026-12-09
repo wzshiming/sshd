@@ -1,7 +1,6 @@
 package sshd
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -172,24 +171,27 @@ func GetAuthorizedFile(authorized string) (*Authorized, error) {
 	return ParseAuthorized(f)
 }
 
+// ParseAuthorized reads the keys of an authorized_keys file. Lines that hold
+// no key are skipped, and so are the options in front of a key: a key is
+// allowed whatever its line restricts it to.
 func ParseAuthorized(r io.Reader) (*Authorized, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
 	keys := map[string]map[string]string{}
-	read := bufio.NewReader(r)
-	for {
-		line, _, err := read.ReadLine()
+	for len(data) > 0 {
+		key, cmt, _, rest, err := ssh.ParseAuthorizedKey(data)
 		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			return nil, err
+			// No key in what is left.
+			break
 		}
-		if key, cmt, _, _, err := ssh.ParseAuthorizedKey(line); err == nil {
-			keyType := key.Type()
-			if keys[keyType] == nil {
-				keys[keyType] = map[string]string{}
-			}
-			keys[keyType][FormatPublicKey(key)] = cmt
+		keyType := key.Type()
+		if keys[keyType] == nil {
+			keys[keyType] = map[string]string{}
 		}
+		keys[keyType][FormatPublicKey(key)] = cmt
+		data = rest
 	}
 	return &Authorized{keys}, nil
 }

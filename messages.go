@@ -78,7 +78,7 @@ type StreamLocalChannelOpenDirectMsg struct {
 	Reserved1  uint32
 }
 
-// StreamLocalChannelOpenDirectMsg copy from golang.org/x/crypto/ssh.subsystemRequestMsg
+// SubsystemRequestMsg copy from golang.org/x/crypto/ssh.subsystemRequestMsg
 type SubsystemRequestMsg struct {
 	Subsystem string
 }

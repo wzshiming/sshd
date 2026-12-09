@@ -2,7 +2,7 @@ package streamlocalforward
 
 import (
 	"context"
-	"io"
+	"errors"
 	"net"
 	"sync"
 
@@ -13,7 +13,7 @@ import (
 // StreamLocalForward Handling for a single incoming connection
 type StreamLocalForward struct {
 	mut     sync.Mutex
-	cancels map[cancelKey]io.Closer
+	cancels map[cancelKey]*forward
 }
 
 // cancelKey scopes a forwarded socket path to its connection so one
@@ -23,11 +23,21 @@ type cancelKey struct {
 	path string
 }
 
-func (s *StreamLocalForward) forwardListener(ctx context.Context, serverConn *sshd.ServerConn, listener net.Listener) {
-	defer listener.Close()
+// forward is one socket listened on for a connection.
+type forward struct {
+	listener net.Listener
+	// path is the path the client asked to be listened on, as it asked.
+	path string
+}
+
+func (s *StreamLocalForward) forwardListener(ctx context.Context, serverConn *sshd.ServerConn, f *forward) {
+	defer s.release(serverConn, f)
+	// The forward is of the connection, and ends with it.
+	stop := context.AfterFunc(ctx, func() { f.listener.Close() })
+	defer stop()
 
 	for {
-		conn, err := listener.Accept()
+		conn, err := f.listener.Accept()
 		if err != nil {
 			if sshd.IsClosedConnError(err) {
 				return
@@ -38,23 +48,31 @@ func (s *StreamLocalForward) forwardListener(ctx context.Context, serverConn *ss
 			return
 		}
 
-		resp := sshd.ForwardedStreamLocalPayload{
-			SocketPath: listener.Addr().String(),
-		}
-
-		data := ssh.Marshal(resp)
-		chans, reqs, err := serverConn.OpenChannel("forwarded-streamlocal@openssh.com", data)
-		if err != nil {
-			if serverConn.Logger != nil {
-				serverConn.Logger.Println("OpenChannel:", err)
-			}
-			return
-		}
-
-		go sshd.DiscardRequests(serverConn.Logger, reqs)
-
-		go s.tunnel(ctx, serverConn, conn, chans)
+		// The client takes its time to answer, or refuses: neither is to
+		// keep the connections after this one waiting.
+		go s.forward(ctx, serverConn, f, conn)
 	}
+}
+
+func (s *StreamLocalForward) forward(ctx context.Context, serverConn *sshd.ServerConn, f *forward, conn net.Conn) {
+	// The path is the one of the request: a client finds the forward by it.
+	resp := sshd.ForwardedStreamLocalPayload{
+		SocketPath: f.path,
+	}
+
+	data := ssh.Marshal(resp)
+	chans, reqs, err := serverConn.OpenChannel("forwarded-streamlocal@openssh.com", data)
+	if err != nil {
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("OpenChannel:", err)
+		}
+		conn.Close()
+		return
+	}
+
+	go sshd.DiscardRequests(serverConn.Logger, reqs)
+
+	s.tunnel(ctx, serverConn, conn, chans)
 }
 
 func (s *StreamLocalForward) tunnel(ctx context.Context, serverConn *sshd.ServerConn, conn net.Conn, chans ssh.Channel) {
@@ -71,7 +89,7 @@ func (s *StreamLocalForward) tunnel(ctx context.Context, serverConn *sshd.Server
 		buf2 = make([]byte, 32*1024)
 	}
 	err := sshd.Tunnel(ctx, conn, chans, buf1, buf2)
-	if err != nil && !sshd.IsClosedConnError(err) {
+	if err != nil && !sshd.IsClosedConnError(err) && !errors.Is(err, context.Canceled) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("Tunnel:", err)
 		}
@@ -90,6 +108,9 @@ func (s *StreamLocalForward) Forward(ctx context.Context, req *ssh.Request, serv
 	}
 
 	if serverConn.Permissions != nil && !serverConn.Permissions.Allow(name, m.SocketPath) {
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("prohibited:", name, m.SocketPath)
+		}
 		req.Reply(false, nil)
 		return
 	}
@@ -105,8 +126,9 @@ func (s *StreamLocalForward) Forward(ctx context.Context, req *ssh.Request, serv
 		return
 	}
 
-	s.setCancelPath(serverConn, m.SocketPath, listener)
-	go s.forwardListener(ctx, serverConn, listener)
+	f := &forward{listener: listener, path: m.SocketPath}
+	s.setCancelPath(serverConn, f)
+	go s.forwardListener(ctx, serverConn, f)
 
 	req.Reply(true, nil)
 }
@@ -132,6 +154,9 @@ func (s *StreamLocalForward) Cancel(ctx context.Context, req *ssh.Request, serve
 	}
 
 	if serverConn.Permissions != nil && !serverConn.Permissions.Allow(name, m.SocketPath) {
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("prohibited:", name, m.SocketPath)
+		}
 		req.Reply(false, nil)
 		return
 	}
@@ -144,21 +169,33 @@ func (s *StreamLocalForward) cancelPath(serverConn *sshd.ServerConn, path string
 	s.mut.Lock()
 	defer s.mut.Unlock()
 	key := cancelKey{serverConn, path}
-	if cancel, ok := s.cancels[key]; ok {
-		cancel.Close()
+	if f, ok := s.cancels[key]; ok {
+		f.listener.Close()
 		delete(s.cancels, key)
 	}
 }
 
-func (s *StreamLocalForward) setCancelPath(serverConn *sshd.ServerConn, path string, cf io.Closer) {
+func (s *StreamLocalForward) setCancelPath(serverConn *sshd.ServerConn, f *forward) {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 	if s.cancels == nil {
-		s.cancels = map[cancelKey]io.Closer{}
+		s.cancels = map[cancelKey]*forward{}
 	}
-	key := cancelKey{serverConn, path}
-	if cancel, ok := s.cancels[key]; ok {
-		cancel.Close()
+	key := cancelKey{serverConn, f.path}
+	if old, ok := s.cancels[key]; ok {
+		old.listener.Close()
 	}
-	s.cancels[key] = cf
+	s.cancels[key] = f
+}
+
+// release closes a forward that is over, and forgets it unless another has
+// taken its path since.
+func (s *StreamLocalForward) release(serverConn *sshd.ServerConn, f *forward) {
+	f.listener.Close()
+	s.mut.Lock()
+	defer s.mut.Unlock()
+	key := cancelKey{serverConn, f.path}
+	if s.cancels[key] == f {
+		delete(s.cancels, key)
+	}
 }

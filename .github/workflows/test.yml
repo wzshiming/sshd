@@ -35,5 +35,14 @@ jobs:
       run: go vet ./...
     - name: Build
       run: go build ./...
+    - name: Build for other platforms
+      run: |
+        for os in windows darwin freebsd; do
+          echo "GOOS=$os"
+          GOOS=$os go build ./...
+        done
+    - name: OpenSSH client
+      # The e2e tests are skipped without one.
+      run: ssh -V
     - name: Test
       run: go test -race -count=1 ./...

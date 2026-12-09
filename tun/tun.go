@@ -139,7 +139,7 @@ func (s *Tun) Handle(ctx context.Context, newChan ssh.NewChannel, serverConn *ss
 
 	go sshd.DiscardRequests(serverConn.Logger, reqs)
 	err = sshd.Tunnel(ctx, toClient, toDevice, buf1, buf2)
-	if err != nil && !sshd.IsClosedConnError(err) {
+	if err != nil && !sshd.IsClosedConnError(err) && !errors.Is(err, context.Canceled) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("Tunnel:", err)
 		}

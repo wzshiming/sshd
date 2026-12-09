@@ -5,6 +5,6 @@ ENV CGO_ENABLED=0
 RUN go install ./cmd/sshd
 
 FROM alpine
-EXPOSE 8080
+EXPOSE 22
 COPY --from=builder /go/bin/sshd /usr/local/bin/
 ENTRYPOINT [ "/usr/local/bin/sshd" ]

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wzshiming/sshd/internal/accept"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -144,33 +145,22 @@ func (s *Server) Serve(l net.Listener) error {
 	}
 	defer s.trackListener(&l, false)
 
-	var delay time.Duration
+	var backoff accept.Backoff
 	for {
 		conn, err := l.Accept()
 		if err != nil {
 			if s.shutdown.Load() {
 				return ErrServerClosed
 			}
-			//lint:ignore SA1019 as net/http does, for EMFILE and the like.
-			if ne, ok := err.(net.Error); ok && ne.Temporary() {
-				if delay == 0 {
-					delay = 5 * time.Millisecond
-				} else if delay *= 2; delay > time.Second {
-					delay = time.Second
-				}
-				if s.Logger != nil {
-					s.Logger.Println("accept error:", err, "retrying in", delay)
-				}
-				select {
-				case <-time.After(delay):
-				case <-s.context().Done():
-					return s.context().Err()
-				}
-				continue
+			if !accept.Temporary(err) {
+				return err
 			}
-			return err
+			if !backoff.Wait(s.context(), s.Logger, err) {
+				return s.context().Err()
+			}
+			continue
 		}
-		delay = 0
+		backoff.Reset()
 		go s.ServeConn(conn)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/wzshiming/sshd"
+	"github.com/wzshiming/sshd/internal/accept"
 	"github.com/wzshiming/sshd/internal/tunnel"
 	"golang.org/x/crypto/ssh"
 )
@@ -39,17 +40,24 @@ func (s *StreamLocalForward) forwardListener(ctx context.Context, serverConn *ss
 	stop := context.AfterFunc(ctx, func() { f.listener.Close() })
 	defer stop()
 
+	// A temporary error, as when the process is out of file descriptors, is
+	// waited out: the forward is not to end while the client counts on it.
+	var backoff accept.Backoff
 	for {
 		conn, err := f.listener.Accept()
 		if err != nil {
 			if sshd.IsClosedConnError(err) {
 				return
 			}
+			if accept.Temporary(err) && backoff.Wait(ctx, serverConn.Logger, err) {
+				continue
+			}
 			if serverConn.Logger != nil {
 				serverConn.Logger.Println("listen Accept:", err)
 			}
 			return
 		}
+		backoff.Reset()
 
 		// The client takes its time to answer, or refuses: neither is to
 		// keep the connections after this one waiting.

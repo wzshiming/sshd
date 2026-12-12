@@ -202,3 +202,39 @@ func TestStreamLocalForwardMaxForwards(t *testing.T) {
 	}
 	ln.Close()
 }
+
+type streamLocalMsg struct {
+	SocketPath string
+}
+
+// A path the connection forwards already is refused, and the forward it has
+// goes on.
+func TestStreamLocalForwardAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sock")
+	cli := sshdtest.Dial(t, sshd.NewServer())
+	ln, err := cli.ListenUnix(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go echo(ln)
+	ok, _, err := cli.SendRequest("streamlocal-forward@openssh.com", true, ssh.Marshal(streamLocalMsg{path}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("a path forwarded already was forwarded again")
+	}
+	roundTrip(t, dial(t, path))
+}
+
+// Canceling a forward the connection does not have fails.
+func TestStreamLocalForwardCancelUnknown(t *testing.T) {
+	cli := sshdtest.Dial(t, sshd.NewServer())
+	ok, _, err := cli.SendRequest("cancel-streamlocal-forward@openssh.com", true, ssh.Marshal(streamLocalMsg{filepath.Join(t.TempDir(), "none")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("canceling no forward succeeded")
+	}
+}

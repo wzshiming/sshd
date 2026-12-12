@@ -116,7 +116,15 @@ func (s *StreamLocalForward) Forward(ctx context.Context, req *ssh.Request, serv
 		return
 	}
 
-	s.cancelPath(serverConn, m.SocketPath)
+	// A path asked for again is refused, as OpenSSH does: the forward the
+	// client has is not to end behind its back.
+	if s.has(cancelKey{serverConn, m.SocketPath}) {
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("forward refused, already forwarded:", name, m.SocketPath)
+		}
+		req.Reply(false, nil)
+		return
+	}
 
 	done, ok := serverConn.AcquireForward()
 	if !ok {
@@ -138,7 +146,15 @@ func (s *StreamLocalForward) Forward(ctx context.Context, req *ssh.Request, serv
 	}
 
 	f := &forward{listener: listener, done: done, path: m.SocketPath}
-	s.setCancelPath(serverConn, f)
+	if !s.add(serverConn, f) {
+		listener.Close()
+		done()
+		if serverConn.Logger != nil {
+			serverConn.Logger.Println("forward refused, already forwarded:", name, m.SocketPath)
+		}
+		req.Reply(false, nil)
+		return
+	}
 	go s.forwardListener(ctx, serverConn, f)
 
 	req.Reply(true, nil)
@@ -172,33 +188,46 @@ func (s *StreamLocalForward) Cancel(ctx context.Context, req *ssh.Request, serve
 		return
 	}
 
-	s.cancelPath(serverConn, m.SocketPath)
-	req.Reply(true, nil)
+	// Only a forward the connection has is canceled, and the client is
+	// told so.
+	req.Reply(s.cancel(cancelKey{serverConn, m.SocketPath}), nil)
 }
 
-func (s *StreamLocalForward) cancelPath(serverConn *sshd.ServerConn, path string) {
+func (s *StreamLocalForward) has(key cancelKey) bool {
 	s.mut.Lock()
 	defer s.mut.Unlock()
-	key := cancelKey{serverConn, path}
-	if f, ok := s.cancels[key]; ok {
-		f.listener.Close()
-		f.done()
-		delete(s.cancels, key)
-	}
+	_, ok := s.cancels[key]
+	return ok
 }
 
-func (s *StreamLocalForward) setCancelPath(serverConn *sshd.ServerConn, f *forward) {
+// cancel ends the forward of key, and reports whether there was one.
+func (s *StreamLocalForward) cancel(key cancelKey) bool {
+	s.mut.Lock()
+	defer s.mut.Unlock()
+	f, ok := s.cancels[key]
+	if !ok {
+		return false
+	}
+	f.listener.Close()
+	f.done()
+	delete(s.cancels, key)
+	return true
+}
+
+// add records f to be canceled by the client, and reports false if the
+// connection has a forward of the same path already.
+func (s *StreamLocalForward) add(serverConn *sshd.ServerConn, f *forward) bool {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 	if s.cancels == nil {
 		s.cancels = map[cancelKey]*forward{}
 	}
 	key := cancelKey{serverConn, f.path}
-	if old, ok := s.cancels[key]; ok {
-		old.listener.Close()
-		old.done()
+	if _, ok := s.cancels[key]; ok {
+		return false
 	}
 	s.cancels[key] = f
+	return true
 }
 
 // release closes a forward that is over, and forgets it unless another has

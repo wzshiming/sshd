@@ -5,6 +5,7 @@ package session_test
 import (
 	"bytes"
 	"errors"
+	"io"
 	"reflect"
 	"strconv"
 	"strings"
@@ -134,6 +135,60 @@ func TestExecEndsWithOpenStdin(t *testing.T) {
 	if out.String() != "hello\n" {
 		t.Errorf("the command wrote %q, want %q", out.String(), "hello\n")
 	}
+}
+
+// readPid reads a line of a pid from r.
+func readPid(r io.Reader) (int, error) {
+	var line []byte
+	for b := make([]byte, 1); ; {
+		if _, err := r.Read(b); err != nil {
+			return 0, err
+		}
+		if b[0] == '\n' {
+			break
+		}
+		line = append(line, b[0])
+	}
+	return strconv.Atoi(string(line))
+}
+
+// The output of a process a command leaves running is sent until its end,
+// as OpenSSH does.
+func TestExecOutputOfBackground(t *testing.T) {
+	cli := sshdtest.Dial(t, newServer(t))
+	stdout, _, err := run(t, cli, `sh -c "echo a; (sleep 0.2; echo b) &"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stdout != "a\nb\n" {
+		t.Errorf("the command wrote %q, want %q", stdout, "a\nb\n")
+	}
+}
+
+// The processes a command starts do not outlive the session either.
+func TestExecProcessGroupEndsWithSession(t *testing.T) {
+	cli := sshdtest.Dial(t, newServer(t))
+	sess := newSession(t, cli)
+	stdout, err := sess.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Start(`sh -c "sleep 600 & echo $!; wait"`); err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	err = sshdtest.Await(t, "the pid of the background process", func() (err error) {
+		pid, err = readPid(stdout)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sess.Close()
+	sshdtest.Eventually(t, "the background process to be ended", func() bool {
+		return syscall.Kill(pid, 0) == syscall.ESRCH
+	})
 }
 
 // A command does not outlive the session it was started in.

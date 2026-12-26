@@ -42,3 +42,21 @@ func TestConnContext(t *testing.T) {
 		}
 	}
 }
+
+// A nil context of ConnContext is as if there were no ConnContext.
+func TestConnContextNil(t *testing.T) {
+	dialled := make(chan any, 1)
+	server := sshd.NewServer()
+	server.Context = context.WithValue(context.Background(), connKey{}, "server")
+	server.ConnContext = func(context.Context, net.Conn) context.Context { return nil }
+	server.ProxyDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		dialled <- ctx.Value(connKey{})
+		return nil, errors.New("refused by test")
+	}
+	if _, err := sshdtest.Dial(t, server).Dial("tcp", "192.0.2.1:80"); err == nil {
+		t.Fatal("the dial succeeded")
+	}
+	if got := <-dialled; got != "server" {
+		t.Errorf("dialled with the context of %v, want that of the server", got)
+	}
+}

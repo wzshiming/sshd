@@ -21,6 +21,11 @@ import (
 type Server struct {
 	// Context is default context
 	Context context.Context
+	// ConnContext optionally modifies the context used for a new connection,
+	// as that of http.Server does: the dials and listens for the connection
+	// get the context it returns, or Context if that is nil. The provided ctx
+	// is Context.
+	ConnContext func(ctx context.Context, conn net.Conn) context.Context
 	// ServerConfig SSH Server config
 	ServerConfig ssh.ServerConfig
 	// Logger error log
@@ -112,6 +117,17 @@ func (s *Server) context() context.Context {
 		return context.Background()
 	}
 	return s.Context
+}
+
+// connContext is the context to serve conn with.
+func (s *Server) connContext(conn net.Conn) context.Context {
+	ctx := s.context()
+	if s.ConnContext != nil {
+		if connCtx := s.ConnContext(ctx, conn); connCtx != nil {
+			return connCtx
+		}
+	}
+	return ctx
 }
 
 // ListenAndServe is used to create a listener and serve on it
@@ -308,6 +324,7 @@ func (s *Server) ServeConn(conn net.Conn) {
 		return
 	}
 	defer s.untrackConn(conn)
+	ctx := s.connContext(conn)
 
 	// Bound the handshake so a stalled client cannot hold the
 	// goroutine and fd forever.
@@ -348,7 +365,7 @@ func (s *Server) ServeConn(conn net.Conn) {
 		// Shutdown is under way, and found it in its handshake.
 		c.drain()
 	}
-	c.Handle(s.context())
+	c.Handle(ctx)
 }
 
 func GetHostkey(key string) (ssh.Signer, error) {

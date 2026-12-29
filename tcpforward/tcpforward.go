@@ -94,19 +94,7 @@ func (s *TCPForward) forward(ctx context.Context, serverConn *sshd.ServerConn, f
 }
 
 func (s *TCPForward) tunnel(ctx context.Context, serverConn *sshd.ServerConn, conn net.Conn, chans ssh.Channel, reqs <-chan *ssh.Request) {
-	var buf1, buf2 []byte
-	if serverConn.BytesPool != nil {
-		buf1 = serverConn.BytesPool.Get()
-		buf2 = serverConn.BytesPool.Get()
-		defer func() {
-			serverConn.BytesPool.Put(buf1)
-			serverConn.BytesPool.Put(buf2)
-		}()
-	} else {
-		buf1 = make([]byte, 32*1024)
-		buf2 = make([]byte, 32*1024)
-	}
-	err := tunnel.Channel(ctx, serverConn.Logger, chans, reqs, conn, buf1, buf2)
+	err := tunnel.Channel(ctx, serverConn.Logger, chans, reqs, conn, serverConn.BytesPool)
 	if err != nil && !sshd.IsClosedConnError(err) && !errors.Is(err, context.Canceled) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("Tunnel:", err)

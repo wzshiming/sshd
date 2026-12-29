@@ -50,20 +50,7 @@ func (s *DirectStreamLocal) Handle(ctx context.Context, newChan ssh.NewChannel, 
 	}
 	defer ch.Close()
 
-	var buf1, buf2 []byte
-	if serverConn.BytesPool != nil {
-		buf1 = serverConn.BytesPool.Get()
-		buf2 = serverConn.BytesPool.Get()
-		defer func() {
-			serverConn.BytesPool.Put(buf1)
-			serverConn.BytesPool.Put(buf2)
-		}()
-	} else {
-		buf1 = make([]byte, 32*1024)
-		buf2 = make([]byte, 32*1024)
-	}
-
-	err = tunnel.Channel(ctx, serverConn.Logger, ch, reqs, outbound, buf1, buf2)
+	err = tunnel.Channel(ctx, serverConn.Logger, ch, reqs, outbound, serverConn.BytesPool)
 	if err != nil && !sshd.IsClosedConnError(err) && !errors.Is(err, context.Canceled) {
 		if serverConn.Logger != nil {
 			serverConn.Logger.Println("Tunnel:", err)

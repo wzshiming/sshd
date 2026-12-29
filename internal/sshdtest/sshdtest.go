@@ -160,6 +160,10 @@ func (a *Asked) List() []string {
 // For returns a as the UserPermissions of a server.
 func (a *Asked) For(string) sshd.Permissions { return a }
 
+type closeWriter interface {
+	CloseWrite() error
+}
+
 // Closing is a connection that tells when it is closed. Its CloseWrite is
 // that of the connection it wraps.
 type Closing struct {
@@ -179,7 +183,7 @@ func (c *Closing) Close() error {
 }
 
 func (c *Closing) CloseWrite() error {
-	return c.Conn.(interface{ CloseWrite() error }).CloseWrite()
+	return c.Conn.(closeWriter).CloseWrite()
 }
 
 // Closed is closed once Close is called.
